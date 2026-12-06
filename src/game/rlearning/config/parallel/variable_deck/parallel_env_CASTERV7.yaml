@@ -72,7 +72,7 @@ league:
   max_benchmark_drop: 3.0
 
 rollout_torch_threads: 1
-num_worker: 64
+num_worker: 96
 
 evaluation_config: game/rlearning/config/evaluation/standard_league.yaml
 evaluation_interval: 2000
