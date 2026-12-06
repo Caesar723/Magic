@@ -7,7 +7,7 @@ from game.rlearning.utils.file import read_yaml
 
 class Info_Communication:
     def __init__(self,env_config,manager):
-        self.data_queue = Queue(maxsize=20)
+        self.data_queue = Queue(maxsize=512)
         self.num_worker = env_config["num_worker"]
         self.communication={key:manager.dict() for key in range(self.num_worker)}
         self.config_path_list=[f"{ORGPATH}/{config_path}" for config_path in env_config["opponent_config"]]
