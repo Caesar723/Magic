@@ -62,7 +62,7 @@ rollout_state_fields:
 # Dataset and environment
 ###########################
 
-dataset_class_name: "game.rlearning.datasets.variable_deck.CASTER_PPO_PointerV2.PPOAgentDataset"
+dataset_class_name: game.rlearning.datasets.variable_deck.CASTER_PPO_PointerV3.PPOAgentDataset
 
 dataloader:
   batch_size: 8
@@ -146,6 +146,10 @@ synthesis_items: 20
 save_step: 2000
 epochs: 5
 n_epoch: 2
+
+rollout_packing:
+  class_name: game.rlearning.rollout.caster_trajectory.CasterTrajectoryCodec
+  compression_level: 1
 
 ###########################
 # Trainable PyTorch models

@@ -2,19 +2,31 @@ from game.rlearning.inference.client import InferenceClient
 from game.rlearning.inference.protocol import RestoreStep
 from game.rlearning.utils.common import CHECKPOINT_ROOT_PATH
 from game.rlearning.utils.file import read_yaml
+from game.rlearning.utils.model import get_class_by_name
 from initinal_file import ORGPATH
 
 
 class RolloutBuffer:
-    def __init__(self):
+    def __init__(self, config=None):
         self.datas = []
+        settings = (config or {}).get("rollout_packing")
+        self.codec = get_class_by_name(settings["class_name"])(config) if settings else None
 
     def store_data(self, data: dict):
         self.datas.append({
-            "state": data["state"], "action": data["action"],
-            "reward": data["reward"], "next_state": data["next_state"],
-            "done": data["done"], "global_reward": data["global_reward"],
+            "state": data["state"],
+            "action": data["action"],
+            "reward": data["reward"],
+            "next_state": data["next_state"],
+            "done": data["done"],
+            "global_reward": data["global_reward"]
         })
+
+    def export_data(self):
+        if self.codec is None or not self.datas:
+            return self.datas
+
+        return self.codec.encode(self.datas)
 
 
 class RolloutAgent:
@@ -31,7 +43,7 @@ class RolloutAgent:
         # metadata fields used by Base_Agent_Room.
         self.logdir = f"{CHECKPOINT_ROOT_PATH}/{self.config['log_dir']}"
         self.step = self._numeric_step(restore_step)
-        self.dataset = RolloutBuffer()
+        self.dataset = RolloutBuffer(self.config)
         self.client = InferenceClient(
             communication, worker_id, policy_id, config_path, restore_step
         )

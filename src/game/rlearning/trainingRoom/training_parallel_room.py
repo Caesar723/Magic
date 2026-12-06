@@ -130,7 +130,7 @@ class Multi_Agent_Parallel_Room(Base_Agent_Room):
         self.training_players = {self.player_1.name}
         if self.self_play:
             self.training_players.add(self.player_2.name)
-            
+
         self.player_1.set_opponent_player(self.player_2,self)
         self.player_2.set_opponent_player(self.player_1,self)
 
@@ -404,10 +404,9 @@ class Multi_Agent_Parallel_Room(Base_Agent_Room):
             
         #self.active_player.update()
 
-    def send_data_to_host(self,agent:Agent_Train):
-
-
-        self.info_communication.store_game_data(agent.agent.dataset.datas)
+    def send_data_to_host(self, agent):
+        data = agent.agent.dataset.export_data()
+        self.info_communication.store_game_data(data)
         agent.agent.dataset.datas = []
     
         

@@ -4,25 +4,10 @@ import torch
 from game.rlearning.utils.baseDataset import BaseDataset
 from game.rlearning.utils.data import batch_to_cuda
 import game.rlearning.utils.log as log
+from game.rlearning.rollout.caster_trajectory import ACTION_CARD_ZONES, RL_CARD_ZONES, BOARD_ZONES, ENTITY_FIELDS
+from game.rlearning.rollout.caster_trajectory import nested_get, get_candidate_slot, process_entity_zone, process_global_state, process_stack_extra
+from game.rlearning.rollout.caster_trajectory import process_action_embedding_state, process_rl_state, process_candidates, process_frame, build_sequence
 
-ACTION_CARD_ZONES=("hand","library","graveyard","stack_cards")
-RL_CARD_ZONES=("hand","graveyard","stack_cards")
-BOARD_ZONES=("self_board","oppo_board","self_land","oppo_land")
-
-ENTITY_FIELDS={
-    "card_ids":np.int64,
-    "card_types":np.int64,
-    "card_costs":np.float32,
-    "card_color_identity":np.float32,
-    "card_special_types":np.float32,
-    "card_atks":np.float32,
-    "card_hps":np.float32,
-    "card_has_state":np.float32,
-    "card_tapped":np.float32,
-    "card_tapped_valid":np.float32,
-    "card_is_attacker":np.float32,
-    "card_mask":np.float32
-}
 
 
 def scalar_value(value):
@@ -31,171 +16,7 @@ def scalar_value(value):
     return np.asarray(value).item()
 
 
-def nested_get(data,path):
-    for key in path:
-        data=data[key]
-    return data
 
-
-def get_candidate_slot(state,action):
-    action=int(action)
-    for slot,candidate in enumerate(state["candidate_actions"]):
-        if int(candidate["index"])==action:
-            return slot
-    raise ValueError(f"action {action} is not in candidate_actions")
-
-
-def process_entity_zone(zone,descriptions=None,include_base_stats=False):
-    result={
-        field:np.asarray(zone[field],dtype=dtype)
-        for field,dtype in ENTITY_FIELDS.items()
-    }
-
-    if descriptions is not None:
-        result["descriptions"]=list(descriptions)
-
-    if include_base_stats:
-        result["card_base_atks"]=np.asarray(zone["card_base_atks"],dtype=np.float32)
-        result["card_base_hps"]=np.asarray(zone["card_base_hps"],dtype=np.float32)
-
-    return result
-
-
-def process_global_state(state):
-    return np.concatenate([
-        np.asarray(state["self_life"],dtype=np.float32).reshape(-1),
-        np.asarray(state["oppo_life"],dtype=np.float32).reshape(-1),
-        np.asarray(state["self_mana"],dtype=np.float32).reshape(-1)
-    ]).astype(np.float32)
-
-
-def process_stack_extra(state):
-    return {
-        "player_one_hot":np.asarray(state["stack_extra"]["player_one_hot"],dtype=np.float32),
-        "action_number":np.asarray(state["stack_extra"]["action_number"],dtype=np.int64)
-    }
-
-
-def process_action_embedding_state(state):
-    return {
-        "global_state":process_global_state(state),
-        "card_zones":{
-            zone_name:process_entity_zone(state["card_zones"][zone_name])
-            for zone_name in ACTION_CARD_ZONES
-        },
-        "board_zones":{
-            zone_name:process_entity_zone(state["board_zones"][zone_name])
-            for zone_name in BOARD_ZONES
-        },
-        "stack_extra":process_stack_extra(state)
-    }
-
-
-def process_rl_state(state):
-    action_state=state["action_embedding_state"]
-
-    return {
-        "global_scalars":process_global_state(state),
-        "card_zones":{
-            zone_name:process_entity_zone(
-                state["card_zones"][zone_name],
-                descriptions=action_state["card_zones"][zone_name]["card_descriptions"],
-                include_base_stats=True
-            )
-            for zone_name in RL_CARD_ZONES
-        },
-        "board_zones":{
-            zone_name:process_entity_zone(
-                state["board_zones"][zone_name],
-                descriptions=action_state["board_zones"][zone_name]["card_descriptions"],
-                include_base_stats=True
-            )
-            for zone_name in BOARD_ZONES
-        },
-        "stack_extra":process_stack_extra(state)
-    }
-
-
-def process_candidates(candidates):
-    count=len(candidates)
-    result={
-        "indices":np.full(count,-1,dtype=np.int64),
-        "actions":np.full(count,-1,dtype=np.int64),
-        "card_types":np.zeros(count,dtype=np.int64),
-        "special_types":np.zeros((count,20),dtype=np.float32),
-        "mana_costs":np.zeros((count,6),dtype=np.float32),
-        "color_identity":np.zeros((count,5),dtype=np.float32),
-        "attacks":np.zeros(count,dtype=np.float32),
-        "defends":np.zeros(count,dtype=np.float32),
-        "has_state":np.zeros(count,dtype=np.float32),
-        "has_card":np.zeros(count,dtype=np.bool_),
-        "mask":np.ones(count,dtype=np.bool_),
-        "descriptions":[""]*count
-    }
-
-    for index,candidate in enumerate(candidates):
-        result["indices"][index]=candidate["index"]
-        if candidate["action"] is not None:
-            result["actions"][index]=candidate["action"]
-
-        card=candidate["card_info"]
-        if card is None:
-            continue
-
-        result["has_card"][index]=True
-        result["descriptions"][index]=card["description"]
-        result["card_types"][index]=card["card_type"]
-        result["special_types"][index]=card["special_type"]
-        result["mana_costs"][index]=card["mana_cost"]
-        result["color_identity"][index]=card["color_identity"]
-        result["attacks"][index]=card["attack"]
-        result["defends"][index]=card["defend"]
-        result["has_state"][index]=card["has_state"]
-
-    return result
-
-
-def process_frame(state):
-    return {
-        "rl_state":process_rl_state(state),
-        "action_embedding_state":process_action_embedding_state(
-            state["action_embedding_state"]
-        ),
-        "candidates":process_candidates(state["candidate_actions"])
-    }
-
-
-def build_sequence(states,planner_dim,q_dim):
-    length=len(states)
-    frames=[process_frame(state) for state in states]
-    planner=np.zeros((length,4,planner_dim),dtype=np.float32)
-    mean_p=np.zeros((length,q_dim),dtype=np.float32)
-    std_p=np.zeros((length,q_dim),dtype=np.float32)
-    six_available=np.zeros(length,dtype=np.bool_)
-    special_action_ids=np.full(length,-1,dtype=np.int64)
-
-    for index,state in enumerate(states):
-        history=state.get("history",[])
-        record=history[-1] if history and isinstance(history[-1],dict) else None
-        if record is None:
-            continue
-
-        planner[index]=record["planner"]
-        mean_p[index]=record["mean_p"]
-        std_p[index]=record["std_p"]
-        six_available[index]=True
-        if int(record["action"]) in (0,1):
-            special_action_ids[index]=int(record["action"])
-
-    return {
-        "frames":frames,
-        "planner":planner,
-        "mean_p":mean_p,
-        "std_p":std_p,
-        "six_available":six_available,
-        "special_action_ids":special_action_ids,
-        "length":length
-    }
 
 def collate_lstm_states(states,hidden_dim):
     hidden=[]
@@ -454,10 +275,7 @@ class PPOAgentDataset(BaseDataset):
     @torch.no_grad()
     def data_preprocess(self,trainer):
         actions=torch.tensor([int(item["action"]) for item in self.datas],dtype=torch.long)
-        candidate_slots=torch.tensor([
-            get_candidate_slot(item["state"],item["action"])
-            for item in self.datas
-        ],dtype=torch.long)
+        candidate_slots = torch.tensor(self.get_candidate_slots(), dtype=torch.long)
         rewards=torch.tensor([scalar_value(item["reward"]) for item in self.datas],dtype=torch.float32)
         done=torch.tensor([scalar_value(item["done"]) for item in self.datas],dtype=torch.float32)
         if trainer.rank==0 and done.bool().any():
@@ -506,7 +324,7 @@ class PPOAgentDataset(BaseDataset):
             self.segments.append((start,len(self.datas)))
 
     def collate_fn(self,batch):
-        result=pad_temporal([item["sequence"] for item in batch])
+        result = self.collate_sequences([item["sequence"] for item in batch])
         batch_size=len(batch)
         time_steps=int(result["lengths"].max().item())
         lengths=result["lengths"]
@@ -760,3 +578,9 @@ class PPOAgentDataset(BaseDataset):
                 for name in action_fields
             }
         }
+
+    def get_candidate_slots(self):
+        return [get_candidate_slot(item["state"], item["action"]) for item in self.datas]
+
+    def collate_sequences(self, sequences):
+        return pad_temporal(sequences)
