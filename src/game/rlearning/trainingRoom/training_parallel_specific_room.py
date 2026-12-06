@@ -228,7 +228,7 @@ class Multi_Agent_Parallel_Specific_Room(Multi_Agent_Parallel_Room):
         #     return self.CARDS_CACHE[name]
         # else:
         #     self.CARDS_CACHE[name]=result
-        result=[name for name in result if name not in self.test_cards]
+        result=[name for name in result if name not in self.test_cards and not getattr(CARD_DICTION[name],"evaluation_only",False)]
         result=random.sample(result,number)
         return result
 
@@ -501,6 +501,7 @@ class Multi_Agent_Parallel_Specific_Room(Multi_Agent_Parallel_Room):
                 for key in CARD_DICTION
                 if key.rsplit("_", 1)[-1].lower() in normalized
                 and key not in self.test_cards
+                and not getattr(CARD_DICTION[key],"evaluation_only",False)
             ]
 
         def create_card(

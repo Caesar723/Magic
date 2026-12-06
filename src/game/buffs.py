@@ -34,14 +34,15 @@ class Buff:
     def change_function(self,card:"Card"):
         pass
     
-    def set_end_of_turn(self):
-        
-        self.selected_card.player.put_card_to_dict("end_step_buff",self)
+    def set_end_of_turn(self,player=None):
+        # Optional owner makes reactive effects expire at the current turn end.
+        self._end_turn_player=player or self.selected_card.player
+        self._end_turn_player.put_card_to_dict("end_step_buff",self)
 
     def when_end_turn(self):
         self.selected_card.loss_buff(self,self.card)
-        
-        self.selected_card.player.remove_card_from_dict("end_step_buff",self)
+        owner=getattr(self,"_end_turn_player",self.selected_card.player)
+        owner.remove_card_from_dict("end_step_buff",self)
 
     def text(self,player):
         image_link=self.card.image_path

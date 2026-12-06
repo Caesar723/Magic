@@ -1,0 +1,11 @@
+{
+  "Name": "Dreadvault Overseer",
+  "Rarity": "Rare",
+  "Type": "Demon",
+  "Cost": "4BB",
+  "Story Background": "A horned demon overseer with immense folded bat wings surveys a sunken vault from a broken arch, tiny spectral prisoners below.",
+  "Ability": "Flying. When this creature enters the battlefield, your opponent discards two cards at random.",
+  "Appearance Description": "A horned demon overseer with immense folded bat wings surveys a sunken vault from a broken arch, tiny spectral prisoners below; low architectural perspective, black iron and wine-purple, intricate etched bronze shackles.",
+  "Power": 5,
+  "Toughness": 5
+}

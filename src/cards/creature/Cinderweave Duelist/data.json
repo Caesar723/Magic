@@ -1,0 +1,11 @@
+{
+  "Name": "Cinderweave Duelist",
+  "Rarity": "Uncommon",
+  "Type": "Human Warrior",
+  "Cost": "2R",
+  "Story Background": "A bald tattooed duelist guides two narrow ribbons of cinder around scarred knuckles, focused rather than shouting.",
+  "Ability": "Whenever you cast an instant or sorcery spell, this creature gets +2/+0 until end of turn.",
+  "Appearance Description": "A bald tattooed duelist guides two narrow ribbons of cinder around scarred knuckles, focused rather than shouting; cropped waist-up action on a black-sand arena, red-gold arcs and blue shadows, detailed skin and cloth.",
+  "Power": 2,
+  "Toughness": 3
+}

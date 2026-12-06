@@ -1,0 +1,11 @@
+{
+  "Name": "Shieldline Veteran",
+  "Rarity": "Uncommon",
+  "Type": "Human Soldier",
+  "Cost": "2W",
+  "Story Background": "Scarred veteran kneeling to lock a dented shield against an incoming spear impact, rain bursting off bronze rivets.",
+  "Ability": "Whenever this creature starts a blocking combat, it gets +1/+2 until end of turn.",
+  "Appearance Description": "Scarred veteran kneeling to lock a dented shield against an incoming spear impact, rain bursting off bronze rivets; tight diagonal action, steel blue and muted ochre, visibly experienced older face, realistic weight.",
+  "Power": 2,
+  "Toughness": 3
+}

@@ -1,0 +1,11 @@
+{
+  "Name": "Mournbell Collector",
+  "Rarity": "Uncommon",
+  "Type": "Human Warlock",
+  "Cost": "2B",
+  "Story Background": "An elderly collector in black mourning robes holds many tiny brass bells, one ringing as a distant spirit thread reaches them.",
+  "Ability": "Whenever another creature you control dies, this creature deals 1 damage to your opponent and you gain 1 life.",
+  "Appearance Description": "An elderly collector in black mourning robes holds many tiny brass bells, one ringing as a distant spirit thread reaches them; intimate three-quarter portrait, lined expressive face, candlelit crypt and rich patina.",
+  "Power": 2,
+  "Toughness": 3
+}

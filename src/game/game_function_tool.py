@@ -289,6 +289,8 @@ def get_cards_simulation_diction():
     result_dict={}
     test_mode=False
     for subclass in Card_Simulation.__subclasses__():
+        if getattr(subclass.card_cls,"evaluation_only",False):
+            continue
         try:
             
             class_name = re.sub(r'__$', '', subclass.card_cls.__name__)

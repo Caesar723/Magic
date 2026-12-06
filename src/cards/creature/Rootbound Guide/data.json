@@ -1,0 +1,11 @@
+{
+  "Name": "Rootbound Guide",
+  "Rarity": "Uncommon",
+  "Type": "Elf Scout",
+  "Cost": "2G",
+  "Story Background": "An old elf trail guide with a rootbound walking staff parts a curtain of vines to reveal a luminous deep forest path.",
+  "Ability": "When this creature enters the battlefield, put a random land from your library that can produce G into your hand, then shuffle.",
+  "Appearance Description": "An old elf trail guide with a rootbound walking staff parts a curtain of vines to reveal a luminous deep forest path; rear three-quarter figure, intricately knotted cloak, mossy stones and soft dawn atmosphere.",
+  "Power": 1,
+  "Toughness": 3
+}

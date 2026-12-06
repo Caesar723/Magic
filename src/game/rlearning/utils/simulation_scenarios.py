@@ -89,7 +89,7 @@ class ScenarioTools:
         if key not in cache:
             pool=[]
             for name,cls in CARD_DICTION.items():
-                if name in self.room.test_cards:
+                if name in self.room.test_cards or getattr(cls,"evaluation_only",False):
                     continue
                 card=cls(owner)
                 if card.type.lower() not in ("land","instant","sorcery","creature") or kind is not None and card.type.lower()!=kind:

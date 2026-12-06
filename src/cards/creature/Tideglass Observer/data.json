@@ -1,0 +1,11 @@
+{
+  "Name": "Tideglass Observer",
+  "Rarity": "Uncommon",
+  "Type": "Merfolk Wizard",
+  "Cost": "2U",
+  "Story Background": "An elderly merfolk observer studies tiny fish through a floating disk of water in a submerged glass observatory.",
+  "Ability": "When this creature enters the battlefield, draw one card.",
+  "Appearance Description": "An elderly merfolk observer studies tiny fish through a floating disk of water in a submerged glass observatory; intimate asymmetrical portrait, translucent fins, turquoise caustics, copper instruments, scholarly quiet.",
+  "Power": 1,
+  "Toughness": 3
+}

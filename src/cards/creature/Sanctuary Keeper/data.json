@@ -1,0 +1,11 @@
+{
+  "Name": "Sanctuary Keeper",
+  "Rarity": "Uncommon",
+  "Type": "Human Cleric",
+  "Cost": "3W",
+  "Story Background": "An aged sanctuary keeper opening tall wooden shutters to dawn over a peaceful infirmary, bowls of herbs and sleeping patients.",
+  "Ability": "At the beginning of your turn, if you have 12 or less life, you gain 2 life.",
+  "Appearance Description": "An aged sanctuary keeper opening tall wooden shutters to dawn over a peaceful infirmary, bowls of herbs and sleeping patients; interior depth, soft white shafts in suspended dust, copper skin and moss-green linens.",
+  "Power": 2,
+  "Toughness": 5
+}

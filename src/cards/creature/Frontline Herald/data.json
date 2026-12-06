@@ -1,0 +1,11 @@
+{
+  "Name": "Frontline Herald",
+  "Rarity": "Uncommon",
+  "Type": "Human Soldier",
+  "Cost": "1W",
+  "Story Background": "An elderly bronze-skinned herald sounding a long silver horn from a parapet, tiny ranks advancing in the valley below.",
+  "Ability": "When this creature enters the battlefield, other creatures you control get +1/+0 until end of turn.",
+  "Appearance Description": "An elderly bronze-skinned herald sounding a long silver horn from a parapet, tiny ranks advancing in the valley below; wind-whipped banner arcs across panoramic square composition, luminous pale sky, detailed armor.",
+  "Power": 2,
+  "Toughness": 2
+}

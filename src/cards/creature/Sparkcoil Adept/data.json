@@ -1,0 +1,11 @@
+{
+  "Name": "Sparkcoil Adept",
+  "Rarity": "Uncommon",
+  "Type": "Goblin Wizard",
+  "Cost": "1R",
+  "Story Background": "A grinning goblin adept winds a bright fire coil around a copper staff in a cramped rooftop workshop.",
+  "Ability": "Whenever you cast an instant or sorcery spell, this creature deals 1 damage to your opponent.",
+  "Appearance Description": "A grinning goblin adept winds a bright fire coil around a copper staff in a cramped rooftop workshop; spiral-centered composition, bronze goggles, soot freckles, amber practical light and deep red roof tiles.",
+  "Power": 1,
+  "Toughness": 3
+}

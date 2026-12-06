@@ -1,0 +1,11 @@
+{
+  "Name": "Tidebreak Drake",
+  "Rarity": "Uncommon",
+  "Type": "Drake",
+  "Cost": "3U",
+  "Story Background": "A broad-winged blue drake bursts through the crest of a towering wave, scattering spear-bearing silhouettes below.",
+  "Ability": "Flying. When this creature enters the battlefield, creatures your opponent controls get -1/-0 until end of turn.",
+  "Appearance Description": "A broad-winged blue drake bursts through the crest of a towering wave, scattering spear-bearing silhouettes below; epic low angle, indigo scales and bright foam, muscular wings with scarred membranes, forceful sea spray.",
+  "Power": 3,
+  "Toughness": 3
+}

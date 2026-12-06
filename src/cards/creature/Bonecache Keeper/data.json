@@ -1,0 +1,11 @@
+{
+  "Name": "Bonecache Keeper",
+  "Rarity": "Uncommon",
+  "Type": "Skeleton Wizard",
+  "Cost": "2B",
+  "Story Background": "A compact skeleton librarian carefully lifts a clean skull from a grid of bone shelves beneath a catacomb.",
+  "Ability": "When this creature enters the battlefield, return a random creature card from your graveyard to your hand.",
+  "Appearance Description": "A compact skeleton librarian carefully lifts a clean skull from a grid of bone shelves beneath a catacomb; warm candlelight and cool violet recesses, precise hands and dusty linen wrapping, quiet sympathetic character.",
+  "Power": 2,
+  "Toughness": 3
+}

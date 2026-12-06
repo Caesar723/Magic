@@ -1,0 +1,11 @@
+{
+  "Name": "Mirebound Colossus",
+  "Rarity": "Uncommon",
+  "Type": "Plant Giant",
+  "Cost": "2BG",
+  "Story Background": "A hulking plant giant of swamp roots, old bones and fresh moss receives a tiny falling spirit light into its chest.",
+  "Ability": "Whenever another creature you control dies, this creature gets +1/+1 until it leaves the battlefield and you gain 1 life.",
+  "Appearance Description": "A hulking plant giant of swamp roots, old bones and fresh moss receives a tiny falling spirit light into its chest; low full-body portrait, deep green and violet fog, intricate tangled roots, solemn regenerative mood.",
+  "Power": 3,
+  "Toughness": 4
+}

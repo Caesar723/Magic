@@ -1,0 +1,11 @@
+{
+  "Name": "Snapback Scholar",
+  "Rarity": "Uncommon",
+  "Type": "Human Wizard",
+  "Cost": "2U",
+  "Story Background": "An androgynous scholar slides out of a looping surge of seawater inside a flooded library, rescuing a single folio while loose sheets whirl.",
+  "Ability": "Flash. When this creature enters the battlefield, draw one card, then discard one card at random.",
+  "Appearance Description": "An androgynous scholar slides out of a looping surge of seawater inside a flooded library, rescuing a single folio while loose sheets whirl; tilted interior perspective, teal and lantern orange, intricately painted wet paper.",
+  "Power": 2,
+  "Toughness": 3
+}

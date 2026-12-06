@@ -1,0 +1,11 @@
+{
+  "Name": "Ambushwing Guardian",
+  "Rarity": "Uncommon",
+  "Type": "Spirit Bird",
+  "Cost": "3UU",
+  "Story Background": "A translucent owl-like spirit guardian unfurls enormous blue wings from a stormbank just above a battlefield.",
+  "Ability": "Flying, flash. When this creature enters the battlefield, creatures your opponent controls get -2/-0 until end of turn.",
+  "Appearance Description": "A translucent owl-like spirit guardian unfurls enormous blue wings from a stormbank just above a battlefield; sweeping top-down ambush composition, pale ghost feathers, cold turbulent air and tiny warm campfires.",
+  "Power": 3,
+  "Toughness": 4
+}

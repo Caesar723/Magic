@@ -1,0 +1,11 @@
+{
+  "Name": "Coalbank Sentry",
+  "Rarity": "Uncommon",
+  "Type": "Elemental Soldier",
+  "Cost": "1R",
+  "Story Background": "A squat basalt elemental sentry with a small furnace heart waits on a coal embankment, cracks glowing faintly through heavy plate.",
+  "Ability": "When this creature dies, it deals 2 damage to your opponent.",
+  "Appearance Description": "A squat basalt elemental sentry with a small furnace heart waits on a coal embankment, cracks glowing faintly through heavy plate; low intimate creature portrait, volcanic ash snowfall, dark red and charcoal, rocky textures.",
+  "Power": 1,
+  "Toughness": 3
+}
