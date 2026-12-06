@@ -7,6 +7,7 @@ import torch
 import random
 import math
 import json
+from pathlib import Path
 
 from game.rlearning.net.state_space.jina_text_encoder import JinaTextEncoder
 from initinal_file import ORGPATH
@@ -22,6 +23,7 @@ class BatchedInferenceServer:
 
     def __init__(self,communication,config:dict):
         self.communication=communication
+        self.model_batch_size = int(config.get("model_batch_size", 32))
         self.device_index = config.get("device_index", 0)
         self.max_batch_size=config.get("max_batch_size",32)
         self.max_wait_seconds=config.get("max_wait_ms",5)/1000
@@ -176,7 +178,7 @@ class BatchedInferenceServer:
             for request in requests:
                 key = (
                     request.config_path,
-                    request.restore_step,
+                    None if request.policy_id == "main" else request.restore_step,
                     request.policy_id == "main",
                 )
                 groups.setdefault(key, []).append(request)
@@ -200,95 +202,145 @@ class BatchedInferenceServer:
                         self._respond_error(request,error)
                     if self._fatal_cuda_error(exception):
                         raise
-
+    def infer_policy(self, trainer, requests):
+        results = []
+        for start in range(0, len(requests), self.model_batch_size):
+            states = [item.state for item in requests[start:start + self.model_batch_size]]
+            results.extend(trainer.inference(states, isTrain=False))
+        return results
 
 class TrainingInferenceServer(BatchedInferenceServer):
     def __init__(self, communication, config):
         super().__init__(communication, config)
-
         settings = config["opponent_registration"]
-        limits = settings.get("per_config", {})
+        self.games_per_checkpoint = int(settings.get("games_per_checkpoint", 10))
+        worker_count = int(config["num_worker"])
+
+        if not config["opponent_config"] or self.games_per_checkpoint <= 0 or worker_count <= 0:
+            raise ValueError("Opponent configs and positive game and worker counts are required")
 
         self.schedule_config = settings.get("scheduler", {
             "class_name": "game.rlearning.utils.agentSchedule.AgentSchedule"
         })
         scheduler_class = get_class_by_name(self.schedule_config["class_name"])
         self.opponent_scheduler = scheduler_class(self.schedule_config)
-
         self.current_strength = float(settings.get("strength", {}).get("initial", 0.5))
         self.last_strength_step = -1
 
         if not math.isfinite(self.current_strength) or not 0 <= self.current_strength <= 1:
-            raise ValueError("初始 current_strength 必须位于 [0, 1]")
+            raise ValueError("current_strength must be between 0 and 1")
 
-        self.pool = {
-            f"{ORGPATH}/{path}": {
-                "step": None,
-                "used": 0,
-                "active": set(),
-                "limit": int(limits.get(
-                    path, settings.get("games_per_checkpoint", 20)
-                )),
-            }
-            for path in config["opponent_config"]
-        }
+        self.sources = {}
+        for path in config["opponent_config"]:
+            path = str(Path(ORGPATH) / path)
+            agent_config = read_yaml(path)
+            self.sources[path] = str(Path(CHECKPOINT_ROOT_PATH) / agent_config["log_dir"])
 
-        if not self.pool or any(item["limit"] <= 0 for item in self.pool.values()):
-            raise ValueError("Opponent configs and positive limits are required")
-
+        slot_count = math.ceil(worker_count / self.games_per_checkpoint)
+        self.pool = [
+            {"path": None, "step": None, "used": 0, "active": set(), "retry_at": 0.0}
+            for _ in range(slot_count)
+        ]
         self.rooms = {}
         self.waiting = {}
-    def change_checkpoint(self, path):
-        item = self.pool[path]
+
+    def change_checkpoint(self, slot_id):
+        item = self.pool[slot_id]
         if item["active"]:
-            raise RuntimeError("Opponent still has active games")
-
-        config = read_yaml(path)
-        logdir = f"{CHECKPOINT_ROOT_PATH}/{config['log_dir']}"
-        step = self.opponent_scheduler.get_restore_step(logdir, self.current_strength)
-
-        if step is None:
-            item.update(step=None, used=0)
             return False
-        if step < 0:
-            raise ValueError("Opponent needs a fixed checkpoint number")
 
-        self._load_policy(path, step, policy_key=("opponent", path))
-        item.update(step=step, used=0)
-        return True
+        paths = list(self.sources)
+        random.shuffle(paths)
+
+        for path in paths:
+            excluded = {slot["step"] for slot in self.pool if slot["path"] == path}
+            step = self.opponent_scheduler.get_restore_step(
+                self.sources[path], self.current_strength, excluded_steps=excluded
+            )
+            if step is None:
+                continue
+
+            step = int(step)
+            if step < 0:
+                raise ValueError("Opponent needs a fixed checkpoint number")
+
+            key = ("opponent", slot_id)
+
+            # Reuse the trainer only when its config stays the same.
+            if item["path"] != path:
+                self.policies.pop(key, None)
+
+            self._load_policy(path, step, policy_key=key)
+            item.update(path=path, step=step, used=0, retry_at=0.0)
+            return True
+
+        item["retry_at"] = time.monotonic() + 30
+        return False
 
     def release_room(self, worker_id):
         self.waiting.pop(worker_id, None)
-        path = self.rooms.pop(worker_id, None)
-
-        if path is not None:
-            item = self.pool[path]
-            item["active"].remove(worker_id)
-
-            if item["used"] >= item["limit"] and not item["active"]:
-                self.change_checkpoint(path)
+        slot_id = self.rooms.pop(worker_id, None)
+        if slot_id is not None:
+            self.pool[slot_id]["active"].remove(worker_id)
 
     def assign_rooms(self):
+        now = time.monotonic()
+
+        for slot_id, item in enumerate(self.pool):
+            needs_checkpoint = item["path"] is None or item["used"] >= self.games_per_checkpoint
+            if needs_checkpoint and not item["active"] and now >= item["retry_at"]:
+                self.change_checkpoint(slot_id)
+
         for worker_id in list(self.waiting):
-            available = [path for path, item in self.pool.items() if item["used"] < item["limit"]]
-            random.shuffle(available)
-
-            for path in available:
-                item = self.pool[path]
-                if item["step"] is None and not self.change_checkpoint(path):
-                    continue
-
-                item["used"] += 1
-                item["active"].add(worker_id)
-                self.rooms[worker_id] = path
-                del self.waiting[worker_id]
-                self.communication.response_queues[worker_id].put({
-                    "config_path": path,
-                    "restore_step": item["step"]
-                })
-                break
-            else:
+            available = [
+                index for index, item in enumerate(self.pool)
+                if item["path"] is not None and item["used"] < self.games_per_checkpoint
+            ]
+            if not available:
                 return
+
+            slot_id = available[0]
+            item = self.pool[slot_id]
+            item["used"] += 1
+            item["active"].add(worker_id)
+            self.rooms[worker_id] = slot_id
+            del self.waiting[worker_id]
+
+            self.communication.response_queues[worker_id].put({
+                "config_path": item["path"],
+                "restore_step": item["step"],
+            })
+
+    @torch.no_grad()
+    def _infer_group(self, requests):
+        first = requests[0]
+
+        if first.policy_id == "main":
+            if first.config_path not in self.policies:
+                self._load_policy(first.config_path, first.restore_step)
+            trainer = self.policies[first.config_path]["trainer"]
+            results = trainer.inference([request.state for request in requests], isTrain=False)
+            return results, trainer.step
+
+        slot_id = self.rooms.get(first.worker_id)
+        if slot_id is None:
+            raise RuntimeError("Opponent has no matching registration")
+
+        item = self.pool[slot_id]
+        for request in requests:
+            registered = self.rooms.get(request.worker_id) == slot_id
+            matching = (request.config_path, str(request.restore_step)) == (item["path"], str(item["step"]))
+            if not registered or not matching:
+                raise RuntimeError("Opponent request does not match its registration")
+
+        trainer = self.policies[("opponent", slot_id)]["trainer"]
+        results = trainer.inference([request.state for request in requests], isTrain=False)
+        return results, item["step"]
+    
+
+    
+
+    
 
     def _apply_controls(self):
         while True:
@@ -329,40 +381,142 @@ class TrainingInferenceServer(BatchedInferenceServer):
 
         self.assign_rooms()
 
+
+class LeagueMainInferenceServer(BatchedInferenceServer):
+    def __init__(self, communication, config):
+        super().__init__(communication, config)
+        self.opponent_services = len(communication.request_queues) - 1
+        if self.opponent_services < 1:
+            raise ValueError("LeagueMainInferenceServer needs a separate opponent service")
+
+        self.main_config = config["agent_config"]
+        scheduler_config = config["opponent_registration"]["scheduler"]
+        self.schedule = get_class_by_name(scheduler_config["class_name"])(scheduler_config)
+        self.schedule.bind(self.main_config, config["league"])
+        self.route_rng = random.Random(scheduler_config.get("seed"))
+        self.rooms = {}
+
+        self.main = self._load_policy(self.main_config, 0)
+        initial = torch.load(
+            self.schedule.league.folder / "initial_policy.pt",
+            map_location="cpu",
+            weights_only=True,
+        )
+        for models in (self.main._models, self.main.models_test):
+            for name, weights in initial["models"].items():
+                models[name].load_state_dict(weights)
+
+        self.main.step = int(initial["step"])
+        self.policies[self.main_config]["restore_step"] = str(self.main.step)
+        self.schedule.publish(self.main.step)
+
+    def route_opponent(self, opponent):
+        if opponent["kind"] == "current":
+            return 0
+
+        selected = self.schedule.identity({
+            "config_path": opponent["config_path"],
+            "step": opponent["restore_step"],
+        })
+        weights = self.schedule.opponent_weights
+        before = 0.0
+
+        for key, weight in weights.items():
+            if key == selected:
+                point = before + self.route_rng.random() * weight
+                index = min(
+                    self.opponent_services - 1,
+                    int(point / sum(weights.values()) * self.opponent_services),
+                )
+                return index + 1
+            before += weight
+
+        raise RuntimeError("Selected opponent is missing from the sampling distribution")
+
+    def _apply_controls(self):
+        while True:
+            try:
+                command = self.communication.control_queue.get_nowait()
+            except queue.Empty:
+                return
+
+            if command == "stop":
+                self.schedule.save()
+                self.running = False
+                return
+
+            if isinstance(command, PolicyUpdate):
+                self.main = self._load_policy(self.main_config, command.restore_step)
+                self.schedule.publish(self.main.step)
+
+            elif isinstance(command, tuple):
+                action, worker_id, *values = command
+
+                if action == "result":
+                    opponent = self.rooms.pop(worker_id, None)
+                    if opponent is not None:
+                        self.schedule.record_result(opponent, values[0])
+
+                elif action == "release":
+                    self.rooms.pop(worker_id, None)
+
+                elif action == "opponent":
+                    opponent = self.schedule.select()
+                    self.rooms[worker_id] = opponent
+                    self.communication.routes[worker_id] = self.route_opponent(opponent)
+                    self.communication.response_queues[worker_id].put(opponent)
+
     @torch.no_grad()
     def _infer_group(self, requests):
+        if any(item.policy_id != "main" for item in requests):
+            raise RuntimeError("The Main service received a frozen-opponent request")
+
+        self.main.deterministic_actions = False
+        return self.infer_policy(self.main, requests), self.main.step
+
+
+class LeagueOpponentInferenceServer(BatchedInferenceServer):
+    def __init__(self, communication, config):
+        super().__init__(communication, config)
+        self.cache_size = int(config["opponent_registration"].get("max_cached_opponents", 10))
+        if self.cache_size < 1:
+            raise ValueError("max_cached_opponents must be positive")
+
+    def _opponent_policy(self, path, step):
+        key = ("opponent", path, int(step))
+
+        if key in self.policies:
+            current = self.policies.pop(key)
+            self.policies[key] = current
+            return current["trainer"]
+
+        if len(self.policies) >= self.cache_size:
+            del self.policies[next(iter(self.policies))]
+
+        return self._load_policy(path, step, policy_key=key)
+
+    @torch.no_grad()
+    def _infer_group(self, requests):
+        if any(item.policy_id == "main" for item in requests):
+            raise RuntimeError("An opponent service received a Main request")
+
         first = requests[0]
+        trainer = self._opponent_policy(first.config_path, first.restore_step)
+        trainer.deterministic_actions = False
+        return self.infer_policy(trainer, requests), first.restore_step
 
-        if first.policy_id == "main":
-            if first.config_path not in self.policies:
-                self._load_policy(first.config_path, first.restore_step)
-            trainer = self.policies[first.config_path]["trainer"]
-
-            results = trainer.inference(
-                [request.state for request in requests],isTrain=False
-            )
-            return results, trainer.step
-
-        for request in requests:
-            if self.rooms.get(request.worker_id) != request.config_path:
-                raise RuntimeError("Opponent has no matching registration")
-
-            step = self.pool[request.config_path]["step"]
-            if str(step) != str(request.restore_step):
-                raise RuntimeError("Opponent checkpoint does not match")
-
-        trainer = self.policies[("opponent", first.config_path)]["trainer"]
-        results = trainer.inference(
-            [request.state for request in requests], isTrain=False
-        )
-        return results, self.pool[first.config_path]["step"]
 
 def inference_server_process(communication, config):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+    torch.set_num_threads(config.get("torch_threads", 1))
+
     server_class = (
         TrainingInferenceServer
         if config.get("opponent_registration") is not None
         else BatchedInferenceServer
     )
+    if config.get("class_name"):
+        server_class = get_class_by_name(config["class_name"])
+
     server = server_class(communication, config)
     server.run()

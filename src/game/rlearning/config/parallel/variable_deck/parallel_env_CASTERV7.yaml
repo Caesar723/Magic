@@ -1,0 +1,78 @@
+agent_config: game/rlearning/config/agents/general_agent/caster_ppo_pointer_v10.yaml
+
+opponent_config:
+  - game/rlearning/config/agents/general_agent/caster_ppo_pointer_v07.yaml
+  - game/rlearning/config/agents/general_agent/caster_ppo_pointer_v10.yaml
+
+env: game.rlearning.parallel_env.training_parallel_env.Parallel_Env
+info_communication: game.rlearning.communicate.training_parallel_room.Info_Communication
+room: game.rlearning.trainingRoom.training_parallel_variable_deck_room.Multi_Agent_Parallel_Variable_Deck_Room
+
+runtime:
+  learner_hosts:
+    training:
+      device: 0
+      policies: [main]
+
+  inference_services:
+    main:
+      role: main
+      device: 1
+      class_name: game.rlearning.inference.server.LeagueMainInferenceServer
+
+    opponents_a:
+      role: opponent
+      device: 1
+      class_name: game.rlearning.inference.server.LeagueOpponentInferenceServer
+
+    opponents_b:
+      role: opponent
+      device: 1
+      class_name: game.rlearning.inference.server.LeagueOpponentInferenceServer
+
+  evaluation:
+    device: 0
+
+inference:
+  input_packing:
+    enabled: true
+    class_name: game.rlearning.inference.packing.caster_policy_batch.PreparedPolicyBatch
+
+  max_batch_size: 64
+  model_batch_size: 32
+  max_wait_ms: 0
+  torch_threads: 1
+
+  opponent_registration:
+    max_cached_opponents: 10
+
+    scheduler:
+      class_name: game.rlearning.utils.agentSchedule.LeagueSchedule
+      seed: 1234
+
+      probabilities:
+        current: 0.30
+        baseline: 0.20
+        recent: 0.30
+        champions: 0.20
+
+      recent_count: 6
+      recent_interval: 2000
+
+      pfsp: true
+      pfsp_alpha: 0.05
+
+league:
+  initial_champion:
+    config_path: game/rlearning/config/agents/general_agent/caster_ppo_pointer_v07.yaml
+    step: 755633
+
+  champion_games: 400
+  promotion_score: 55.0
+  max_benchmark_drop: 3.0
+
+rollout_torch_threads: 1
+num_worker: 64
+
+evaluation_config: game/rlearning/config/evaluation/standard_league.yaml
+evaluation_interval: 2000

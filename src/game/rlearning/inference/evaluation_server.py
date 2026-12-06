@@ -25,6 +25,15 @@ class EvaluationInferenceServer(BatchedInferenceServer):
                 return
 
             try:
+                if command.get("replace", False):
+                    keep = {
+                        (role, path) if role == "main" else (role, path, int(step))
+                        for role, path, step in command["policies"]
+                    }
+                    for key in list(self.policies):
+                        if key not in keep:
+                            del self.policies[key]
+
                 for role, config_path, step in command["policies"]:
                     step = int(step)
 

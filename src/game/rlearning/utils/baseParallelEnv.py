@@ -47,22 +47,36 @@ class BaseParallelEnv:
 
         self.inference_communication = None
         self.inference_process = None
+        self.inference_processes = []
+
         if "inference" in self.env_config:
             from game.rlearning.inference.server import inference_server_process
-            inference_config = {
-                **self.env_config["inference"],
-                "device_index": self.inference_device,
-                "opponent_config": self.env_config["opponent_config"],
-            }
-            self.inference_communication=InferenceCommunication(
+
+            settings = self.env_config["inference"]
+            self.inference_communication = InferenceCommunication(
                 self.num_worker,
-                self.env_config["inference"].get("input_packing")
+                settings.get("input_packing"),
+                len(self.inference_services),
             )
-            self.inference_process = Process(
-                target=inference_server_process,
-                args=(self.inference_communication, inference_config),
-            )
-        
+
+            for index, service in enumerate(self.inference_services):
+                inference_config = {
+                    **settings,
+                    "device_index": service["device"],
+                    "class_name": service.get("class_name", settings.get("class_name")),
+                    "opponent_config": self.env_config["opponent_config"],
+                    "num_worker": self.num_worker,
+                    "agent_config": self.config_path,
+                    "league": self.env_config.get("league", {}),
+                }
+                process = Process(
+                    target=inference_server_process,
+                    args=(self.inference_communication.for_server(index), inference_config),
+                )
+                self.inference_processes.append(process)
+
+            self.inference_process = self.inference_processes[0]
+                
         
 
     def initinal_config(self,config:dict):
@@ -92,37 +106,37 @@ class BaseParallelEnv:
         hosts = runtime.get("learner_hosts", {"training": {"device": 0, "policies": ["main"]}})
         services = runtime.get("inference_services", {"rollout": {}})
 
-        if not isinstance(hosts, dict) or len(hosts) != 1:
-            raise ValueError("This stage supports exactly one learner host")
-
-        if not isinstance(services, dict) or len(services) != 1:
-            raise ValueError("This stage supports exactly one inference service")
+        if len(hosts) != 1 or not services:
+            raise ValueError("Use one learner host and at least one inference service")
 
         host = next(iter(hosts.values()))
-        service = next(iter(services.values()))
-
-        if not isinstance(host, dict) or not isinstance(service, dict):
-            raise ValueError("Runtime host and service settings must be mappings")
-
         if host.get("policies", ["main"]) != ["main"]:
-            raise ValueError("This stage supports only the main learner")
-
-        evaluation = runtime.get("evaluation", {})
-        if not isinstance(evaluation, dict):
-            raise ValueError("runtime.evaluation must be a mapping")
+            raise ValueError("This version trains only Main")
 
         self.training_device = host.get("device", 0)
-        self.inference_device = service.get("device", self.training_device)
-        self.evaluation_device = evaluation.get("device", self.training_device)
+        self.inference_services = [
+            {
+                **item,
+                "device": item.get("device", self.training_device),
+                "role": item.get("role", "combined"),
+            }
+            for item in services.values()
+        ]
 
-        for name in ("training_device", "inference_device", "evaluation_device"):
-            index = getattr(self, name)
-            if type(index) is not int or index < 0:
-                raise ValueError(f"{name} must be a non-negative integer")
+        roles = [item["role"] for item in self.inference_services]
+        if len(roles) > 1 and roles != ["main"] + ["opponent"] * (len(roles) - 1):
+            raise ValueError("Put the Main service first, followed by opponent services")
 
+        self.inference_device = self.inference_services[0]["device"]
+        self.evaluation_device = runtime.get("evaluation", {}).get("device", self.training_device)
+        devices = [self.training_device, self.evaluation_device]
+        devices += [item["device"] for item in self.inference_services]
+
+        if any(type(device) is not int or device < 0 for device in devices):
+            raise ValueError("Device indices must be non-negative integers")
     def start_worker(self):
-        if self.inference_process is not None:
-            self.inference_process.start()
+        for process in self.inference_processes:
+            process.start()
         self.worker_process=[Process(target=worker_process, args=(
             self.env_config, self.info_communication, self.inference_communication, i, self.room_class
         )) for i in range(self.num_worker)]
@@ -135,14 +149,17 @@ class BaseParallelEnv:
         pass
 
     def stop_inference_server(self):
-        if self.inference_process is None:
-            return
-        if self.inference_process.is_alive():
-            self.inference_communication.control_queue.put("stop")
-            self.inference_process.join(timeout=10)
-            if self.inference_process.is_alive():
-                self.inference_process.terminate()
-                self.inference_process.join()
+        for index, process in enumerate(self.inference_processes):
+            if process.is_alive():
+                self.inference_communication.control_queues[index].put("stop")
+
+        for process in self.inference_processes:
+            if process.pid is None:
+                continue
+            process.join(timeout=10)
+            if process.is_alive():
+                process.terminate()
+                process.join()
 
     def shutdown(self):
         """Stop all child processes when training completes or receives Ctrl+C."""
@@ -157,10 +174,11 @@ class BaseParallelEnv:
             self.manager = None
 
     def check_workers(self):
-        if self.inference_process is not None and not self.inference_process.is_alive():
-            process = self.inference_process
-            raise RuntimeError(f"Inference server exited: {process.exitcode} (pid={process.pid})")
-
+        for index, process in enumerate(self.inference_processes):
+            if not process.is_alive():
+                raise RuntimeError(
+                    f"Inference service {index} exited: {process.exitcode} (pid={process.pid})"
+                )
         for worker_id, process in enumerate(self.worker_process):
             if not process.is_alive():
                 registration = self.env_config.get("inference", {}).get("opponent_registration")

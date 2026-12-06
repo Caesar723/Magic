@@ -54,8 +54,9 @@ class AgentSchedule:
 
         return steps
 
-    def get_restore_step(self, logdir, current_strength):
-        available = self._available_steps(logdir)
+    def get_restore_step(self, logdir, current_strength, excluded_steps=None):
+        excluded = set(excluded_steps or ())
+        available = self._available_steps(logdir) - excluded
         groups, weights = [], []
 
         for name, probability in zip(self.items, self.probs):
@@ -63,7 +64,7 @@ class AgentSchedule:
                 continue
 
             steps = self._read_steps(Path(logdir) / name)
-            candidates = [step for step in steps if step == 0 or step in available]
+            candidates = [step for step in steps if step not in excluded and (step == 0 or step in available)]
             if candidates:
                 groups.append(candidates)
                 weights.append(probability)
@@ -75,7 +76,7 @@ class AgentSchedule:
         if available:
             return self.rng.choice(sorted(available))
 
-        return 0
+        return None if 0 in excluded else 0
 
 
 
@@ -171,14 +172,15 @@ class BenchmarkGaussianSchedule(AgentSchedule):
             bins.setdefault(bin_id, []).append(step)
         return bins
 
-    def get_restore_step(self, logdir, current_strength):
+    def get_restore_step(self, logdir, current_strength, excluded_steps=None):
+        excluded = set(excluded_steps or ())
         strength = float(current_strength)
         
         steps = self._read_steps(Path(logdir) / self.candidate_list)
         if not steps:
             return None
 
-        candidates = sorted(set(steps) & self._available_steps(logdir))
+        candidates = sorted((set(steps) & self._available_steps(logdir)) - excluded)
         if not candidates:
             return None
 
@@ -194,3 +196,127 @@ class BenchmarkGaussianSchedule(AgentSchedule):
         weights = [math.exp(value - maximum) for value in log_weights]
         chosen = self.rng.choices(bin_ids, weights=weights, k=1)[0]
         return self.rng.choice(bins[chosen])
+
+
+class LeagueSchedule(AgentSchedule):
+    def __init__(self, config):
+        super().__init__(config)
+        self.config = config
+        self.probabilities = config.get("probabilities", {
+            "current": 0.3, "baseline": 0.2, "recent": 0.3, "champions": 0.2,
+        })
+        self.recent_count = int(config.get("recent_count", 6))
+        self.recent_interval = int(config.get("recent_interval", 2000))
+        self.alpha = float(config.get("pfsp_alpha", 0.05))
+        self.use_pfsp = bool(config.get("pfsp", True))
+        self.refresh_at = 0.0
+        self.save_at = 0.0
+
+        names = {"current", "baseline", "recent", "champions"}
+        valid = set(self.probabilities) <= names
+        valid = valid and all(math.isfinite(p) and p >= 0 for p in self.probabilities.values())
+        valid = valid and sum(self.probabilities.get(name, 0) for name in names - {"recent"}) > 0
+        if not valid or self.recent_count < 1 or self.recent_interval < 1 or not 0 < self.alpha <= 1:
+            raise ValueError("Invalid LeagueSchedule probabilities, history size, interval, or alpha")
+
+    def bind(self, main_config, league_settings):
+        from game.rlearning.evaluations.league import League
+        from game.rlearning.utils.common import CHECKPOINT_ROOT_PATH
+        from game.rlearning.utils.file import read_yaml
+
+        self.main_config = str(Path(main_config).resolve())
+        self.main_logdir = str(Path(CHECKPOINT_ROOT_PATH) / read_yaml(main_config)["log_dir"])
+        self.league = League(main_config, league_settings)
+        self.baseline = self.league.version(self.config.get("baseline", league_settings["initial_champion"]))
+        self.path = self.league.folder / "sampling.json"
+
+        saved = json.loads(self.path.read_text()) if self.path.exists() else {}
+        self.recent = saved.get("recent", [])
+        self.win_rates = saved.get("win_rates", {})
+        self.champions = []
+        self.step = 0
+
+    def publish(self, step):
+        self.step = int(step)
+        available = self._available_steps(self.main_logdir)
+        self.recent = [value for value in self.recent if value <= self.step and value in available]
+
+        last = self.recent[-1] if self.recent else -self.recent_interval
+        if self.step in available and self.step - last >= self.recent_interval:
+            self.recent.append(self.step)
+
+        self.recent = self.recent[-self.recent_count:]
+        self.save()
+
+    @staticmethod
+    def identity(item):
+        return f"{item['config_path']}|{item['step']}"
+
+    def select(self):
+        import time
+
+        if time.monotonic() >= self.refresh_at:
+            self.champions = [self.league.version(item) for item in self.league.load()["champions"]]
+            self.refresh_at = time.monotonic() + 5
+
+        pools = {
+            "current": [{"config_path": self.main_config, "step": self.step}],
+            "baseline": [self.baseline],
+            "recent": [{"config_path": self.main_config, "step": step} for step in self.recent],
+            "champions": self.champions,
+        }
+        groups = [name for name, values in pools.items() if values and self.probabilities.get(name, 0) > 0]
+        weights = [self.probabilities[name] for name in groups]
+
+        self.opponent_weights = {}
+        pool_weights = {}
+
+        for name in groups:
+            values = pools[name]
+            item_weights = [1.0] * len(values)
+            if self.use_pfsp and name in {"recent", "champions"}:
+                item_weights = [
+                    (1 - self.win_rates.get(self.identity(item), 0.5)) ** 2 + 0.05
+                    for item in values
+                ]
+            pool_weights[name] = item_weights
+
+            if name != "current":
+                for item, weight in zip(values, item_weights):
+                    key = self.identity(item)
+                    mass = self.probabilities[name] * weight / sum(item_weights)
+                    self.opponent_weights[key] = self.opponent_weights.get(key, 0) + mass
+
+        group = self.rng.choices(groups, weights=weights, k=1)[0]
+        item = self.rng.choices(pools[group], weights=pool_weights[group], k=1)[0]
+
+        return {
+            "kind": "current" if group == "current" else "checkpoint",
+            "source": group,
+            "config_path": item["config_path"],
+            "restore_step": item["step"],
+        }
+
+    def record_result(self, opponent, score):
+        import time
+
+        if opponent["kind"] == "current":
+            return
+
+        key = self.identity({
+            "config_path": opponent["config_path"],
+            "step": opponent["restore_step"],
+        })
+        previous = self.win_rates.get(key, 0.5)
+        self.win_rates[key] = (1 - self.alpha) * previous + self.alpha * score
+
+        if time.monotonic() >= self.save_at:
+            self.save()
+            self.save_at = time.monotonic() + 30
+
+    def save(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.path.with_suffix(".tmp")
+        data = {"recent": self.recent, "win_rates": self.win_rates}
+        temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        temporary.replace(self.path)

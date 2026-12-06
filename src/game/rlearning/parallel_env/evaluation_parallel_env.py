@@ -155,21 +155,23 @@ class Parallel_Env(BaseParallelEnv):
 
         return step
 
-    def build_cases(self):
+    def build_cases(self, opponent_configs=None, opponent_steps=None, pairs=None):
         rng = random.Random(self.evaluation_config["seed"])
         agent_decks = self.decks(self.config)
         indices = self.evaluation_config.get("agent_deck_indices", list(range(len(agent_decks))))
-        pairs = int(self.evaluation_config["pairs_per_matchup"])
+        pairs = int(self.evaluation_config["pairs_per_matchup"] if pairs is None else pairs)
+        configs = self.opponent_configs if opponent_configs is None else opponent_configs
+        steps = self.opponent_steps if opponent_steps is None else opponent_steps
         cases = []
 
-        for opponent_path, config in self.opponent_configs.items():
+        for opponent_path, config in configs.items():
             opponent_decks = self.decks(config)
             for opening in range(pairs):
                 agent_index = rng.choice(indices)
                 opponent_index = rng.randrange(len(opponent_decks))
                 seeds = [rng.randrange(2**32) for _ in range(3)]
 
-                for opponent_step in self.opponent_steps[opponent_path]:
+                for opponent_step in steps[opponent_path]:
                     matchup = f"{opponent_path}|{opponent_step}"
                     for first_player in ("Agent1", "Agent2"):
                         cases.append({
@@ -202,12 +204,13 @@ class Parallel_Env(BaseParallelEnv):
                     f"exitcode={process.exitcode}"
                 )
 
-    def load_policies(self, policies):
+    def load_policies(self, policies, replace=False):
         command_id = uuid.uuid4().hex
 
         self.inference_communication.control_queue.put({
             "id": command_id,
             "policies": policies,
+            "replace": replace,
         })
 
         deadline = time.monotonic() + (
@@ -249,6 +252,7 @@ class Parallel_Env(BaseParallelEnv):
         )
 
         try:
+            self.inference_processes = [self.inference_process]
             super().start_worker()
 
 
@@ -281,35 +285,43 @@ class Parallel_Env(BaseParallelEnv):
             self.shutdown()
             raise
 
-    def start_evaluation(self, restore_step):
-        if not self.ready:
-            raise RuntimeError("Please call start_worker() first")
+    def start_evaluation(self, restore_step, agent_config=None, cases=None, benchmark_id=None):
+        if not self.ready or self.active is not None:
+            raise RuntimeError("Evaluator must be ready and idle")
 
-        if self.active is not None:
-            raise RuntimeError("The previous evaluation has not been completed")
+        path = self.source_path(agent_config or self.config_path)
+        step = self.checkpoint_step(path, restore_step)
+        cases = self.cases if cases is None else cases
 
-        step = self.checkpoint_step(self.config_path, restore_step)
+        opponents = sorted({
+            (item["opponent_config"], item["opponent_step"])
+            for item in cases
+        })
+        policies = [("main", path, step)]
+        policies += [("opponent", p, s) for p, s in opponents]
 
         try:
-            self.load_policies([("main", self.config_path, step)])
-
+            self.load_policies(policies, replace=True)
         except Exception:
             self.shutdown()
             raise
 
         evaluation_id = uuid.uuid4().hex
-
         self.active = {
             "id": evaluation_id,
             "step": step,
             "results": {},
             "started": time.monotonic(),
+            "agent_config": path,
+            "cases": cases,
+            "benchmark_id": benchmark_id or self.benchmark_id,
         }
 
-        for case in self.cases:
+        for case in cases:
             self.info_communication.task_queue.put({
                 **case,
                 "evaluation_id": evaluation_id,
+                "agent_config": path,
                 "agent_step": step,
             })
 
@@ -338,7 +350,7 @@ class Parallel_Env(BaseParallelEnv):
 
                 key = row["match_id"]
 
-                if not 0 <= key < len(self.cases):
+                if not 0 <= key < len(self.active["cases"]):
                     raise RuntimeError("Received unknown match ID")
 
                 if key in self.active["results"]:
@@ -346,12 +358,12 @@ class Parallel_Env(BaseParallelEnv):
 
                 self.active["results"][key] = row
 
-            if len(self.active["results"]) < len(self.cases):
+            if len(self.active["results"]) < len(self.active["cases"]):
                 return None
 
             rows = [
                 self.active["results"][index]
-                for index in range(len(self.cases))
+                for index in range(len(self.active["cases"]))
             ]
 
             report = self.score_function(rows)
@@ -359,8 +371,16 @@ class Parallel_Env(BaseParallelEnv):
             report.update({
                 "evaluation_id": self.active["id"],
                 "step": self.active["step"],
-                "benchmark_id": self.benchmark_id,
-                "opponent_steps": self.opponent_steps,
+                "benchmark_id": self.active["benchmark_id"],
+                "agent_config": self.active["agent_config"],
+                "opponent_steps": {
+                    path: sorted({
+                        case["opponent_step"]
+                        for case in self.active["cases"]
+                        if case["opponent_config"] == path
+                    })
+                    for path in {case["opponent_config"] for case in self.active["cases"]}
+                },
                 "games": len(rows),
             })
 

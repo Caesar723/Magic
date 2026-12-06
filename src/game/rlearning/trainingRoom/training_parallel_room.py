@@ -98,6 +98,7 @@ class Multi_Agent_Parallel_Room(Base_Agent_Room):
 
         registration = self.env_config.get("inference", {}).get("opponent_registration")
 
+        opponent = None
         if registration is not None:
             communication = self.inference_communication
 
@@ -115,9 +116,21 @@ class Multi_Agent_Parallel_Room(Base_Agent_Room):
         self.player_1=Agent_Train(players[0][1],self,self.agent1)
         self.player_1.agent.pbar=None
         
-        agent_oppo=self.agent_list[model_info["config_opponent_path"]]
-        self.player_2=Agent_Train(players[1][1],self,agent_oppo)
-        
+        path = model_info["config_opponent_path"]
+        if path not in self.agent_list:
+            self.agent_list[path] = RolloutAgent(
+                path, self.inference_communication, self.worker_id, "opponent"
+            )
+
+        agent_oppo = self.agent_list[path]
+        self.self_play = opponent is not None and opponent.get("kind") == "current"
+        agent_oppo.client.policy_id = "main" if self.self_play else "opponent"
+
+        self.player_2 = Agent_Train(players[1][1], self, agent_oppo)
+        self.training_players = {self.player_1.name}
+        if self.self_play:
+            self.training_players.add(self.player_2.name)
+            
         self.player_1.set_opponent_player(self.player_2,self)
         self.player_2.set_opponent_player(self.player_1,self)
 

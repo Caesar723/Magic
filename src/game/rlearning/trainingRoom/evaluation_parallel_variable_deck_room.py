@@ -5,7 +5,7 @@ import traceback
 import numpy as np
 
 from game.rlearning.trainingRoom.training_parallel_variable_deck_room import Multi_Agent_Parallel_Variable_Deck_Room
-
+from game.rlearning.rollout.rollout_agent import RolloutAgent
 
 
 class MatchLimit(Exception):
@@ -34,13 +34,24 @@ class Multi_Agent_Parallel_Evaluation_Room(Multi_Agent_Parallel_Variable_Deck_Ro
 
     def initinal_player(self, players, is_initinal=True):
         if self.task_info is not None:
-            self.agent1.config = dict(self.agent1.config)
-            self.agent1.config["decks"] = [self.task_info["agent_deck"]]
+            task = self.task_info
+            path = task.get("agent_config", self.config_path)
 
-            opponent = self.agent_list[self.task_info["opponent_config"]]
+            if self.agent1.config_path != path:
+                self.agent1 = RolloutAgent(
+                    path, self.inference_communication, self.worker_id, "main", task["agent_step"]
+                )
 
-            opponent.config = dict(opponent.config)
-            opponent.config["decks"] = [self.task_info["opponent_deck"]]
+            self.agent1.config = dict(self.agent1.config, decks=[task["agent_deck"]])
+            opponent_path = task["opponent_config"]
+
+            if opponent_path not in self.agent_list:
+                self.agent_list[opponent_path] = RolloutAgent(
+                    opponent_path, self.inference_communication, self.worker_id, "opponent"
+                )
+
+            opponent = self.agent_list[opponent_path]
+            opponent.config = dict(opponent.config, decks=[task["opponent_deck"]])
 
         super().initinal_player(players, is_initinal)
 

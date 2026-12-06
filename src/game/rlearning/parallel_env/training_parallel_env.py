@@ -119,6 +119,11 @@ class Parallel_Env(BaseParallelEnv):
 
         # for name in ("games", "completed", "truncated", "errors"):
         #     log.sw_scalar(f"{prefix}/{name}", report[name], step)
+        league = report.get("league")
+        if league is not None:
+            for name in ("challenge_score", "benchmark_score", "reference_score", "valid", "promoted"):
+                if league.get(name) is not None:
+                    log.sw_scalar(f"league/{name}", float(league[name]), step)
 
         if log.SW is not None:
             log.SW.flush()
@@ -126,6 +131,17 @@ class Parallel_Env(BaseParallelEnv):
     def start_worker(self):
         self.evaluator = None
         self.last_evaluation_step = self.agent1.step
+
+        if self.env_config.get("league"):
+            import torch
+            from pathlib import Path
+
+            folder = Path(self.agent1.logdir) / "league"
+            folder.mkdir(parents=True, exist_ok=True)
+            weights = {name: model.state_dict() for name, model in self.agent1.models_test.items()}
+            torch.save({"step": self.agent1.step, "models": weights}, folder / "initial_policy.pt")
+            self.info_communication.update_model(self.agent1.step, self.agent1.step)
+
         super().start_worker()
 
         path = self.env_config.get("evaluation_config")
@@ -133,9 +149,16 @@ class Parallel_Env(BaseParallelEnv):
             return
 
         config = read_yaml(f"{ORGPATH}/{path}")
-        config.setdefault("runtime", {})["inference_services"] = {"evaluation": {"device": self.evaluation_device}}
+        config.setdefault("runtime", {})["inference_services"] = {
+            "evaluation": {"device": self.evaluation_device}
+        }
 
-        self.evaluator = get_class_by_name(config["env"])(config, agent_config=self.env_config["agent_config"])
+        if self.env_config.get("league"):
+            config["league"] = self.env_config["league"]
+
+        self.evaluator = get_class_by_name(config["env"])(
+            config, agent_config=self.env_config["agent_config"]
+        )
         self.evaluator.start_worker()
 
     def shutdown(self):

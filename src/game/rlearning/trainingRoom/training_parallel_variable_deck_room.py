@@ -32,7 +32,7 @@ class Multi_Agent_Parallel_Variable_Deck_Room(Multi_Agent_Parallel_Room):
         mask=self.basic_func[agent.name]["create_action_mask"](agent)
         state["mask"]=mask
 
-        if agent==self.player_1:
+        if agent.name in self.training_players:
             await self.finish_pending_transition(agent,state)
 
         action=agent.choose_action(state,isTrain=True)
@@ -109,7 +109,7 @@ class Multi_Agent_Parallel_Variable_Deck_Room(Multi_Agent_Parallel_Room):
             state,mask,action=await self.get_agent_state_action(current_agent,use_model)
             action_type,success,reward_func=await self.execute_action(current_agent,action,reset_response=True,state=state)
 
-            if current_agent==self.player_1 and use_model:
+            if current_agent.name in self.training_players and use_model:
                 self.pending_transitions[current_agent.name]=(state,action,reward_func)
 
             if not success:
@@ -127,7 +127,7 @@ class Multi_Agent_Parallel_Variable_Deck_Room(Multi_Agent_Parallel_Room):
     async def process_action(self,agent,action,state):
         action_type,success,reward_func=await self.execute_action(agent,action,state=state)
 
-        if agent==self.player_1:
+        if agent.name in self.training_players:
             self.pending_transitions[agent.name]=(state,action,reward_func)
 
         if success and self.trigger_bullet_response(action_type) and self.get_flag("bullet_time") and self.gamming:
@@ -143,11 +143,23 @@ class Multi_Agent_Parallel_Variable_Deck_Room(Multi_Agent_Parallel_Room):
                 await self.process_action(agent,action,state)
                 await self.check_death()
 
-            if self.player_1.name in self.pending_transitions:
-                terminal_state=self.basic_func[self.player_1.name]["get_state"](self.player_1)
-                await self.finish_pending_transition(self.player_1,terminal_state,terminal=True)
+            if self.env_config.get("league"):
+                own_dead = await self.player_1.check_dead()
+                opponent_dead = await self.player_2.check_dead()
+                score = 0.5 + 0.5 * (float(opponent_dead) - float(own_dead))
+                self.inference_communication.control_queue.put(("result", self.worker_id, score))
 
-            self.send_data_to_host(self.player_1)
+            for player in (self.player_1, self.player_2):
+                if player.name not in self.training_players:
+                    continue
+
+                if player.name in self.pending_transitions:
+                    terminal_state = self.basic_func[player.name]["get_state"](player)
+                    await self.finish_pending_transition(player, terminal_state, terminal=True)
+
+                if player.agent.dataset.datas:
+                    self.send_data_to_host(player)
+
             self.pending_transitions.clear()
-            self.gamming=True
+            self.gamming = True
             await self.initinal_environmrnt()
