@@ -34,3 +34,34 @@ class OpponentStrengthUpdate:
     strength: float
     evaluated_step: int
     benchmark_id: str
+
+@dataclass
+class ReserveOpponent:
+    worker_id: int
+    match_id: int
+    opponent: dict[str, Any]
+
+
+@dataclass
+class ReleaseOpponent:
+    worker_id: int
+    match_id: int
+
+
+@dataclass
+class OpponentReady:
+    worker_id: int
+    match_id: int
+    service: int
+    accepted: bool = False
+
+
+@dataclass
+class OpponentMatch:
+    match_id: int
+    opponent: dict
+    services: list[int]
+    service: Optional[int] = None
+    service_index: int = 0
+    ready: bool = False
+    retry_at: float = 0.0

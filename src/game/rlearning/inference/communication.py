@@ -31,6 +31,7 @@ class InferenceCommunication:
 
     def for_server(self, service_id):
         connection = copy(self)
+        connection.service_id = service_id
         connection.request_queue = self.request_queues[service_id]
         connection.control_queue = self.control_queues[service_id]
         return connection

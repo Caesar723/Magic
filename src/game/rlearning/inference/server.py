@@ -8,7 +8,10 @@ import random
 import math
 import json
 from pathlib import Path
+from typing import Optional
 
+
+from game.rlearning.inference.protocol import ReserveOpponent, ReleaseOpponent, OpponentReady, RestoreStep, OpponentMatch
 from game.rlearning.net.state_space.jina_text_encoder import JinaTextEncoder
 from initinal_file import ORGPATH
 from game.rlearning.utils.common import CHECKPOINT_ROOT_PATH
@@ -394,7 +397,8 @@ class LeagueMainInferenceServer(BatchedInferenceServer):
         self.schedule = get_class_by_name(scheduler_config["class_name"])(scheduler_config)
         self.schedule.bind(self.main_config, config["league"])
         self.route_rng = random.Random(scheduler_config.get("seed"))
-        self.rooms = {}
+        self.rooms: dict[int, OpponentMatch] = {}
+        self.next_match_id = 0
 
         self.main = self._load_policy(self.main_config, 0)
         initial = torch.load(
@@ -433,38 +437,100 @@ class LeagueMainInferenceServer(BatchedInferenceServer):
 
         raise RuntimeError("Selected opponent is missing from the sampling distribution")
 
+    def request_room(self, worker_id: int):
+        if worker_id in self.rooms:
+            return
+
+        opponent = self.schedule.select()
+        preferred = self.route_opponent(opponent)
+        services = [preferred]
+        if preferred != 0:
+            available_services = range(1, self.opponent_services + 1)
+            services.extend(service for service in available_services if service != preferred)
+
+        self.next_match_id += 1
+        self.rooms[worker_id] = OpponentMatch(self.next_match_id, opponent, services)
+
+    def assign_rooms(self):
+        now = time.monotonic()
+        for worker_id, match in self.rooms.items():
+            if match.ready or match.service is not None or now < match.retry_at:
+                continue
+
+            match.service = match.services[match.service_index]
+            match.service_index = (match.service_index + 1) % len(match.services)
+            if match.service == 0:
+                self.start_room(worker_id, match)
+                continue
+
+            request = ReserveOpponent(worker_id, match.match_id, match.opponent)
+            self.communication.control_queues[match.service].put(request)
+
+    def when_opponent_ready(self, reply: OpponentReady):
+        match = self.rooms.get(reply.worker_id)
+        same_match = match is not None and match.match_id == reply.match_id
+
+        if not same_match or match.service != reply.service:
+            # A cancelled request may receive a late confirmation; release its reservation.
+            if reply.accepted:
+                release = ReleaseOpponent(reply.worker_id, reply.match_id)
+                self.communication.control_queues[reply.service].put(release)
+            return
+
+        if match.ready:
+            return
+        if reply.accepted:
+            self.start_room(reply.worker_id, match)
+            return
+
+        match.service = None
+        if match.service_index == 0:
+            match.retry_at = time.monotonic() + 0.5
+
+    def start_room(self, worker_id: int, match: OpponentMatch):
+        match.ready = True
+        self.communication.routes[worker_id] = match.service
+        self.communication.response_queues[worker_id].put(match.opponent)
+
+    def finish_room(self, worker_id: int, score: Optional[float] = None):
+        match = self.rooms.pop(worker_id, None)
+        if match is None:
+            return
+
+        if match.service:
+            release = ReleaseOpponent(worker_id, match.match_id)
+            self.communication.control_queues[match.service].put(release)
+        if score is not None:
+            self.schedule.record_result(match.opponent, score)
+
     def _apply_controls(self):
         while True:
             try:
                 command = self.communication.control_queue.get_nowait()
             except queue.Empty:
-                return
+                break
 
             if command == "stop":
                 self.schedule.save()
                 self.running = False
                 return
-
             if isinstance(command, PolicyUpdate):
                 self.main = self._load_policy(self.main_config, command.restore_step)
                 self.schedule.publish(self.main.step)
+                continue
+            if isinstance(command, OpponentReady):
+                self.when_opponent_ready(command)
+                continue
 
-            elif isinstance(command, tuple):
-                action, worker_id, *values = command
+            action, worker_id, *values = command
+            if action == "opponent":
+                self.request_room(worker_id)
+            elif action == "release":
+                self.finish_room(worker_id)
+            elif action == "result":
+                self.finish_room(worker_id, values[0])
 
-                if action == "result":
-                    opponent = self.rooms.pop(worker_id, None)
-                    if opponent is not None:
-                        self.schedule.record_result(opponent, values[0])
-
-                elif action == "release":
-                    self.rooms.pop(worker_id, None)
-
-                elif action == "opponent":
-                    opponent = self.schedule.select()
-                    self.rooms[worker_id] = opponent
-                    self.communication.routes[worker_id] = self.route_opponent(opponent)
-                    self.communication.response_queues[worker_id].put(opponent)
+        self.assign_rooms()
 
     @torch.no_grad()
     def _infer_group(self, requests):
@@ -481,27 +547,54 @@ class LeagueOpponentInferenceServer(BatchedInferenceServer):
         self.cache_size = int(config["opponent_registration"].get("max_cached_opponents", 10))
         if self.cache_size < 1:
             raise ValueError("max_cached_opponents must be positive")
+        self.games: dict[tuple[int, int], tuple[str, str, int]] = {}
 
-    def _opponent_policy(self, path, step):
-        key = ("opponent", path, int(step))
+    @staticmethod
+    def policy_key(path: str, step: RestoreStep) -> tuple[str, str, int]:
+        return "opponent", path, int(step)
 
-        if key in self.policies:
-            current = self.policies.pop(key)
-            self.policies[key] = current
-            return current["trainer"]
+    def reserve_opponent(self, request: ReserveOpponent):
+        opponent = request.opponent
+        key = self.policy_key(opponent["config_path"], opponent["restore_step"])
+        reply = OpponentReady(request.worker_id, request.match_id, self.communication.service_id)
 
-        if len(self.policies) >= self.cache_size:
-            del self.policies[next(iter(self.policies))]
+        if key not in self.policies and len(self.policies) >= self.cache_size:
+            active_models = set(self.games.values())
+            idle_models = [model for model in self.policies if model not in active_models]
+            if not idle_models:
+                self.communication.control_queues[0].put(reply)
+                return
+            del self.policies[idle_models[0]]
 
-        return self._load_policy(path, step, policy_key=key)
+        self._load_policy(key[1], key[2], policy_key=key)
+        self.games[(request.worker_id, request.match_id)] = key  # Load and reserve the model before allowing the worker to start.
+        reply.accepted = True
+        self.communication.control_queues[0].put(reply)
+
+    def _apply_controls(self):
+        while self.running:
+            try:
+                command = self.communication.control_queue.get_nowait()
+            except queue.Empty:
+                return
+
+            if command == "stop":
+                self.running = False
+            elif isinstance(command, ReserveOpponent):
+                self.reserve_opponent(command)
+            elif isinstance(command, ReleaseOpponent):
+                self.games.pop((command.worker_id, command.match_id), None)
 
     @torch.no_grad()
     def _infer_group(self, requests):
-        if any(item.policy_id == "main" for item in requests):
+        if any(request.policy_id == "main" for request in requests):
             raise RuntimeError("An opponent service received a Main request")
 
         first = requests[0]
-        trainer = self._opponent_policy(first.config_path, first.restore_step)
+        key = self.policy_key(first.config_path, first.restore_step)
+        current = self.policies.pop(key)
+        self.policies[key] = current
+        trainer = current["trainer"]
         trainer.deterministic_actions = False
         return self.infer_policy(trainer, requests), first.restore_step
 
