@@ -47,8 +47,18 @@ class EntityTransitionBirthCVAETrainer(EntityTransitionCVAETrainer):
         return state_from_entity_birth_prediction(prediction,source,index),state_from_entity_target(target,index)
 
     def reconstruction_loss(self, batch):
+        """Add supervised birth losses when the decoder has birth slots.
+
+        Args:
+            batch: Decoded transitions and aligned labels.
+        Returns:
+            Reconstruction losses and diagnostics for the enabled outputs.
+        """
         result = super().reconstruction_loss(batch)
         prediction = batch["pred_next"]
+        # No birth queries are present in the source-only ablation.
+        if prediction["births"]["presence"].shape[1] == 0:
+            return result
         births = prediction["births"]
         source = squeeze_entity_time_dim(batch["state"])
         target = squeeze_entity_time_dim(batch["next_state"])

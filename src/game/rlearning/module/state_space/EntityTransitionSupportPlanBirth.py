@@ -74,71 +74,76 @@ def apply_existing_transition_mask(prediction, source, selected_mask):
     
 class EntityTransitionSupportPlanBirthZeroMessageCVAETrainer(EntityTransitionPlanBirthZeroMessageCVAETrainer):
     
-    def encode(self,batch,models,isTrain,step,epoch):
-        
-        # 1) state embedding
-        h_s, tokens_s, pad_s, spans_s = models["StateTransformerEncoder"](batch["state"])
+    def encode(self, batch, models, isTrain, step, epoch):
+        """Encode a transition and select which existing entities can change.
 
-        # 2) action
+        Args:
+            batch: Collated source, action and target tensors.
+            models: Model modules for this pass.
+            isTrain: Use the posterior only for training.
+            step: Current optimizer step.
+            epoch: Current training epoch.
+        Returns:
+            Input batch enriched with conditioning features and selection targets.
+        Side effects:
+            Updates the batch in place and samples the latent when enabled.
+        """
+        options = self.config.get("ablation", {})
+        h_s, tokens_s, pad_s, spans_s = models["StateTransformerEncoder"](batch["state"])
         h_action = models["ActionEncoder"](batch["card_action_index"])
-        # 3) card_used
         cu = batch["card_used"]
-        if "attention_mask" in cu:
-            h_text = models["TextEncoder"](
-                cu["description"],
-                src_key_padding_mask=~cu["attention_mask"].bool(),
-            )
+
+        # Keep the fusion dimensions fixed across input ablations.
+        if not options.get("use_text", True):
+            text_dim = self.config["model"]["CardFusion"]["text_dim"]
+            h_text = h_s.new_zeros((len(h_s), text_dim))
+        elif "attention_mask" in cu:
+            h_text = models["TextEncoder"](cu["description"], src_key_padding_mask=~cu["attention_mask"].bool())
         else:
-            h_text = models["TextEncoder"](
-                cu["description"],
-                device=h_s.device,
-            )
+            h_text = models["TextEncoder"](cu["description"], device=h_s.device)
+
+        if isTrain and options.get("shuffle_text") and len(h_text) > 1:
+            h_text = h_text.roll(1, dims=0)
+
         h_card_attr = models["CardStateEncoder"](
-            cu["card_type"].long(),
-            cu["special_type"],
-            cu["mana_cost"],
-            cu["attack"],
-            cu["defend"],
-            cu["has_state"].long(),
-            cu["color_identity"],
+            cu["card_type"].long(), cu["special_type"], cu["mana_cost"],
+            cu["attack"], cu["defend"], cu["has_state"].long(), cu["color_identity"],
         )
+        if not options.get("use_card_attributes", True):
+            h_card_attr = torch.zeros_like(h_card_attr)
 
         h_card = models["CardFusion"](h_text, h_card_attr)
-
-        ##########################################################
-        # 4) Entity Transition Support
-        ##########################################################
-
-        transition_plan = models["TransitionPlanner"](h_card,h_action,h_s,tokens_s,pad_s)
-
+        transition_plan = models["TransitionPlanner"](h_card, h_action, h_s, tokens_s, pad_s)
         entity_tokens, entity_padding_masks = extract_entity_tokens(tokens_s, pad_s, spans_s)
 
+        # Build supervision from aligned entities, never from predicted changes.
         source_state = squeeze_entity_time_dim(batch["state"])
         next_state = squeeze_entity_time_dim(batch["next_state"])
-
         entity_alignment = align_entity_transitions(source_state, next_state)
-        changed_mask,existing_count,birth_count = build_existing_change_targets(source_state,next_state,entity_alignment)
-         
-        mean_p, std_p = models["PriorEncoder"](h_card,h_action,h_s)
+        changed_mask, existing_count, birth_count = build_existing_change_targets(
+            source_state, next_state, entity_alignment
+        )
 
-        mean_q, std_q = models["TransitionSupportPosteriorEncoder"](h_card,h_action,h_s,entity_tokens,changed_mask,entity_padding_masks,birth_count)
-
-        if isTrain:
-            z = mean_q + std_q * torch.randn_like(mean_q)
+        if options.get("use_latent", True):
+            mean_p, std_p = models["PriorEncoder"](h_card, h_action, h_s)
+            mean_q, std_q = models["TransitionSupportPosteriorEncoder"](
+                h_card, h_action, h_s, entity_tokens, changed_mask, entity_padding_masks, birth_count
+            )
+            mean, std = (mean_q, std_q) if isTrain else (mean_p, std_p)
+            z = mean + std * torch.randn_like(mean)
         else:
-            z = mean_p + std_p * torch.randn_like(mean_p)
+            # The plan alone conditions the decoder in the deterministic baseline.
+            z = h_s.new_zeros((len(h_s), self.config["model"]["PriorEncoder"]["latent_dim"]))
+            mean_p = mean_q = z
+            std_p = std_q = torch.ones_like(z)
 
         existing_count_logits = models["ExistingTransitionCountHead"](transition_plan, z)
         birth_count_logits = models["BirthCountHead"](transition_plan, z)
         selection_logits = models["LatentEntitySelector"](entity_tokens, transition_plan, z, entity_padding_masks)
-
-
-        predicted_existing_count=existing_count_logits.argmax(dim=-1)
-
-        predicted_selected_mask = strict_topk_mask(selection_logits,predicted_existing_count,entity_padding_masks)
-
-
-        
+        predicted_existing_count = existing_count_logits.argmax(dim=-1)
+        predicted_selected_mask = strict_topk_mask(selection_logits, predicted_existing_count, entity_padding_masks)
+        if not options.get("use_entity_selection", True):
+            predicted_selected_mask = ~entity_padding_masks
 
         batch.update({
             "h_s": h_s,
@@ -242,6 +247,16 @@ class EntityTransitionSupportPlanBirthZeroMessageCVAETrainer(EntityTransitionPla
 
 
     def _synthesis_decoder_predictions(self, models, batch, selection, prior_only=False):
+        """Decode the prior and optional posterior using the configured selection rule.
+
+        Args:
+            models: Inference modules.
+            batch: Encoded transitions.
+            selection: Batch rows to decode.
+            prior_only: Skip reconstruction from the posterior.
+        Returns:
+            Decoder views with predictions and the masks actually applied.
+        """
         plans = batch["transition_plan"].index_select(0, selection)
         entity_tokens = batch["entity_tokens"].index_select(0, selection)
         entity_padding = batch["entity_padding_mask"].index_select(0, selection)
@@ -258,6 +273,13 @@ class EntityTransitionSupportPlanBirthZeroMessageCVAETrainer(EntityTransitionPla
         }
 
         def decode_view(z):
+            """Apply selection to one latent view.
+
+            Args:
+                z: Prior or posterior mean for the selected samples.
+            Returns:
+                Decoded state and effective entity mask.
+            """
             count_logits = models["ExistingTransitionCountHead"](plans, z)
             counts = count_logits.argmax(dim=-1)
 
@@ -273,6 +295,9 @@ class EntityTransitionSupportPlanBirthZeroMessageCVAETrainer(EntityTransitionPla
                 entity_padding,
             )
 
+            # Match the mask used by ordinary inference.
+            if not self.config.get("ablation", {}).get("use_entity_selection", True):
+                selected_mask = ~entity_padding
             prediction = models["TokenTransitionStateDecoder"](
                 **decoder_inputs,
                 transition_vec=z,

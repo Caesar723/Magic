@@ -94,6 +94,14 @@ class Multi_Agent_Parallel_Room(Base_Agent_Room):
         pass
 
     def initinal_player(self,players:list[tuple],is_initinal:bool=True):
+        """Set up the two players and their policies for this match.
+
+        Args:
+            players: Player list supplied by the room, replaced by the training seats.
+            is_initinal: Whether to create recorders for the first match.
+        Side effects:
+            Binds players, assigns opponent policies and restores requested versions.
+        """
         agents_deck="Eternal Phoenix+Creature+4|Raging Firekin+Creature+4|Emberheart Salamander+Creature+4|Arcane Inferno+Instant+4|Pyroblast Surge+Instant+4|Fiery Blast+Instant+4|Inferno Titan+Creature+4|Flame Tinkerer+Creature+4|Mountain+Land+24"
 
         registration = self.env_config.get("inference", {}).get("opponent_registration")
@@ -124,7 +132,9 @@ class Multi_Agent_Parallel_Room(Base_Agent_Room):
 
         agent_oppo = self.agent_list[path]
         self.self_play = opponent is not None and opponent.get("kind") == "current"
-        agent_oppo.client.policy_id = "main" if self.self_play else "opponent"
+        # Stage 1 simulation uses EmptyTrainer without an inference client.
+        if isinstance(agent_oppo, RolloutAgent):
+            agent_oppo.client.policy_id = "main" if self.self_play else "opponent"
 
         self.player_2 = Agent_Train(players[1][1], self, agent_oppo)
         self.training_players = {self.player_1.name}
