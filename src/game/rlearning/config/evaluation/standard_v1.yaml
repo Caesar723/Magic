@@ -1,3 +1,5 @@
+name: standard_v1
+
 env: game.rlearning.parallel_env.evaluation_parallel_env.Parallel_Env
 
 info_communication: game.rlearning.communicate.evaluation_parallel_room.Info_Communication

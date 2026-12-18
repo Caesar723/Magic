@@ -74,5 +74,12 @@ league:
 rollout_torch_threads: 1
 num_worker: 96
 
-evaluation_config: game/rlearning/config/evaluation/standard_league.yaml
-evaluation_interval: 2000
+evaluations:
+  - config: game/rlearning/config/evaluation/standard_league.yaml
+    interval: 2048
+
+  - config: game/rlearning/config/evaluation/unseen_cards_v1.yaml
+    interval: 10240
+
+  - config: game/rlearning/config/evaluation/standard_v1.yaml
+    interval: 5120

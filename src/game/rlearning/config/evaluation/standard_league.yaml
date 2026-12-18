@@ -1,6 +1,9 @@
+name: league
+
 env: game.rlearning.evaluations.league.LeagueEvaluation
 
 info_communication: game.rlearning.communicate.evaluation_parallel_room.Info_Communication
+
 room: game.rlearning.trainingRoom.evaluation_parallel_variable_deck_room.Multi_Agent_Parallel_Evaluation_Room
 
 evaluation_function: game.rlearning.evaluations.win_rate.get_score
@@ -18,7 +21,6 @@ rollout_torch_threads: 1
 evaluation:
   benchmark_version: magic_league_eval_v1
   seed: 1234
-
   pairs_per_matchup: 100
   max_actions: 2000
 

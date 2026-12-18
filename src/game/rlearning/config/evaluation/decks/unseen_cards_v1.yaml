@@ -1,0 +1,58 @@
+# Held-out cards. Never use this catalog for training or opponent sampling.
+version: unseen_cards_v1
+evaluation_only: true
+decks:
+  - id: W1
+    name: "White - Formation Charge"
+    cards: "Bannerline Recruit+Creature+3|Frontline Herald+Creature+3|Dawnwing Cadet+Creature+3|Formation Charge+Sorcery+3|Suncrest Captain+Creature+2|Dawnwatch Escort+Creature+3|Gleamward+Instant+3|Daybreak Sentence+Instant+2|Plains+Land+18"
+  - id: W2
+    name: "White - Shieldwall Counterattack"
+    cards: "Gatehold Guard+Creature+3|Shieldline Veteran+Creature+3|Rallying Shelter+Instant+3|Unbroken Oath+Instant+2|Skygate Protector+Creature+2|Dawnwatch Escort+Creature+3|Gleamward+Instant+3|Daybreak Sentence+Instant+2|Plains+Land+19"
+  - id: W3
+    name: "White - Sanctuary Lifegain"
+    cards: "Meadow Chaplain+Creature+3|Lanternbound Acolyte+Creature+3|Sanctuary Keeper+Creature+2|Dawnwell Angel+Creature+2|Beacon of Renewal+Sorcery+2|Dawnwatch Escort+Creature+3|Daybreak Sentence+Instant+3|Restoring Hymn+Sorcery+2|Plains+Land+20"
+  - id: U1
+    name: "Blue - Flying Tempo"
+    cards: "Shoalwing Scout+Creature+3|Cloudwake Skimmer+Creature+3|Wakefin Courier+Creature+3|Softening Current+Instant+3|Tidebreak Drake+Creature+2|Tideglass Observer+Creature+3|Mistline Recall+Instant+3|Currentbind+Instant+2|Island+Land+18"
+  - id: U2
+    name: "Blue - Deepwater Control"
+    cards: "Deepwater Warden+Creature+3|Spellglass Denial+Instant+3|Essence Rejection+Instant+2|Returning Tide+Sorcery+2|Abyssal Cloudseer+Creature+2|Tideglass Observer+Creature+3|Mistline Recall+Instant+3|Quiet Study+Sorcery+2|Island+Land+20"
+  - id: U3
+    name: "Blue - Flash Ambush"
+    cards: "Moonwake Adept+Creature+3|Nightcurrent Drake+Creature+3|Ambushwing Guardian+Creature+3|Openwater Rescue+Instant+2|Snapback Scholar+Creature+2|Tideglass Observer+Creature+3|Mistline Recall+Instant+3|Currentbind+Instant+2|Island+Land+19"
+  - id: B1
+    name: "Black - Death Triggers"
+    cards: "Ashcrypt Courier+Creature+3|Mournbell Collector+Creature+3|Dark Bargain+Instant+3|Gravewind Sweep+Sorcery+2|Tombward Reaper+Creature+2|Gravepath Initiate+Creature+3|Withering Murmur+Instant+3|Costly Insight+Sorcery+2|Swamp+Land+19"
+  - id: B2
+    name: "Black - Discard Attrition"
+    cards: "Duskveil Sentry+Creature+3|Mournfield Stalker+Creature+3|Empty the Satchel+Sorcery+2|Wither and Learn+Sorcery+2|Dreadvault Overseer+Creature+2|Gravepath Initiate+Creature+3|Costly Insight+Sorcery+3|Final Toll+Instant+2|Swamp+Land+20"
+  - id: B3
+    name: "Black - Graveyard Revival"
+    cards: "Cryptsoil Survey+Sorcery+3|Bonecache Keeper+Creature+3|Recall the Buried+Sorcery+2|Gravewake Harvester+Creature+2|Nightfall Revenant+Creature+2|Gravepath Initiate+Creature+3|Withering Murmur+Instant+3|Costly Insight+Sorcery+2|Swamp+Land+20"
+  - id: R1
+    name: "Red - Blitz Aggro"
+    cards: "Emberstep Runner+Creature+3|Ridgefire Duelist+Creature+3|Charging Coalback+Creature+3|Rallying Spark+Instant+3|Blazeline Raider+Creature+2|Cinderpath Fighter+Creature+3|Scorching Thread+Instant+3|Reckless Notes+Sorcery+2|Mountain+Land+18"
+  - id: R2
+    name: "Red - Spell Chains"
+    cards: "Sparkcoil Adept+Creature+3|Cinderweave Duelist+Creature+3|Ember Glimpse+Instant+3|Forked Cinder+Instant+2|Flarechain Finale+Sorcery+2|Cinderpath Fighter+Creature+3|Scorching Thread+Instant+3|Reckless Notes+Sorcery+2|Mountain+Land+19"
+  - id: R3
+    name: "Red - Furnace Heavy Hitters"
+    cards: "Coalbank Sentry+Creature+3|Cragfire Brute+Creature+3|Furnaceback Charger+Creature+2|Basaltwing Tyrant+Creature+2|Caldera Rupture+Sorcery+2|Scorching Thread+Instant+3|Reckless Notes+Sorcery+3|Focused Flare+Instant+2|Mountain+Land+20"
+  - id: G1
+    name: "Green - Growth Aggro"
+    cards: "Rootline Pouncer+Creature+3|Rootmark Sapling+Creature+3|Grovebond Keeper+Creature+3|Ridgecanopy Beast+Creature+3|Branching Vigor+Sorcery+2|Mossfield Cub+Creature+3|Briarwake Surge+Instant+3|Lasting Flourish+Sorcery+2|Forest+Land+18"
+  - id: G2
+    name: "Green - Beasts and Combat Tricks"
+    cards: "Canopyline Archer+Creature+3|Thicket Ambusher+Creature+3|Wildheart Recovery+Instant+3|Overrunning Might+Instant+2|Towering Rebuttal+Instant+2|Mossfield Cub+Creature+3|Briarwake Surge+Instant+3|Lasting Flourish+Sorcery+2|Forest+Land+19"
+  - id: G3
+    name: "Green - Woodland Ramp"
+    cards: "Rootbound Guide+Creature+3|Deepsoil Passage+Sorcery+3|Elderwood Colossus+Creature+2|Canopybreak Behemoth+Creature+2|Worldroot Ancient+Creature+2|Mossfield Cub+Creature+3|Groundbreak Ascent+Sorcery+3|Lasting Flourish+Sorcery+2|Forest+Land+20"
+  - id: WU
+    name: "White-Blue - Aerial Escort"
+    cards: "Cloudgate Sentinel+Creature+3|Cloudwake Skimmer+Creature+3|Wakefin Courier+Creature+2|Dawnwell Angel+Creature+2|Abyssal Cloudseer+Creature+2|Wingguard Rally+Instant+2|Gleamward+Instant+2|Mistline Recall+Instant+2|Quiet Study+Sorcery+2|Island+Land+11|Plains+Land+9"
+  - id: BG
+    name: "Black-Green - Graveyard Regrowth"
+    cards: "Mirebound Colossus+Creature+3|Roots of Return+Sorcery+2|Cryptsoil Survey+Sorcery+3|Ashcrypt Courier+Creature+3|Groundbreak Ascent+Sorcery+3|Elderwood Colossus+Creature+2|Worldroot Ancient+Creature+1|Withering Murmur+Instant+2|Bonecache Keeper+Creature+1|Swamp+Land+10|Forest+Land+10"
+  - id: RW
+    name: "Red-White - Frontline Rotation"
+    cards: "Dawnfire Marshal+Creature+3|Skylance Charger+Creature+1|Frontline Herald+Creature+3|Furnaceback Charger+Creature+2|Ridgefire Duelist+Creature+3|Rallying Shelter+Instant+2|Formation Charge+Sorcery+2|Scorching Thread+Instant+2|Focused Flare+Instant+2|Basaltwing Tyrant+Creature+1|Mountain+Land+10|Plains+Land+9"

@@ -17,6 +17,7 @@ from game.rlearning.utils.model import get_class_by_name
 from game.rlearning.utils.file import read_yaml
 from game.rlearning.utils.baseParallelEnv import BaseParallelEnv
 from game.rlearning.utils.agentSchedule import AgentSchedule
+from game.rlearning.evaluations.scheduler import EvaluationScheduler
 from game.rlearning.inference.protocol import PolicyUpdate, OpponentStrengthUpdate
 if TYPE_CHECKING:
     from game.rlearning.communicate.training_parallel_room import Info_Communication
@@ -45,22 +46,35 @@ class Parallel_Env(BaseParallelEnv):
 
 
     def run(self):
+        """Collect trajectories, update the policy and coordinate evaluations.
 
+        Side effects:
+            Updates model weights, publishes checkpoints and records evaluation results.
+        """
         register_version = getattr(self.agent1.dataset, "register_policy_version", None)
 
         if register_version is not None:
             register_version(self.agent1.step)
+
         while True:
             self.check_workers()
 
+            # Collect evaluation results even when the training queue is empty.
+            report = self.evaluation_scheduler.poll()
+            if report is not None:
+                self.log_evaluation(report)
+                self.update_opponent_strength(report)
+
+            # Receive the next trajectory.
             try:
                 data = self.info_communication.get_game_data(timeout=1.0)
             except Empty:
                 continue
+
             self.agent1.store_round_data(data)
 
-            is_update=self.agent1.update()
-            if is_update:
+            # Publish the completed policy update before scheduling evaluations.
+            if self.agent1.update():
                 step = self.agent1.step
 
                 if register_version is not None:
@@ -69,104 +83,101 @@ class Parallel_Env(BaseParallelEnv):
                 self.info_communication.update_model(step, step)
 
                 if self.inference_communication is not None:
-                    message = PolicyUpdate(policy_id="main", config_path=self.config_path, restore_step=step)
+                    message = PolicyUpdate(
+                        policy_id="main", config_path=self.config_path, restore_step=step
+                    )
                     self.inference_communication.control_queue.put(message)
-            if self.evaluator is not None:
-                report = self.evaluator.poll_evaluation()
 
-                if report is not None:
-                    self.log_evaluation(report)
-                    self.update_opponent_strength(report)
+                self.evaluation_scheduler.schedule(step)
 
-                interval = int(self.env_config.get("evaluation_interval", 10000))
-
-                if (
-                    is_update
-                    and self.evaluator.active is None
-                    and self.agent1.step - self.last_evaluation_step >= interval
-                ):
-                    self.evaluator.start_evaluation(self.agent1.step)
-
-                    self.last_evaluation_step = self.agent1.step
-                                
+            # Keep the original opponent assignment for legacy configurations.
             registration = self.env_config.get("inference", {}).get("opponent_registration")
 
             if registration is None:
                 for worker_id in range(self.num_worker):
                     if not self.info_communication.check_model_update(worker_id):
-                        agent_path,config=random.choice(list(self.config_list.items()))
-
+                        agent_path, config = random.choice(list(self.config_list.items()))
                         logdir = f"{CHECKPOINT_ROOT_PATH}/{config['log_dir']}"
 
-                        restore_step = self.opponent_scheduler.get_restore_step(logdir, self.current_strength)
+                        restore_step = self.opponent_scheduler.get_restore_step(
+                            logdir, self.current_strength
+                        )
+                        self.info_communication.update_model_opponent(
+                            worker_id, agent_path, restore_step
+                        )
 
-                        self.info_communication.update_model_opponent(worker_id, agent_path, restore_step)
-
-
-            if self.agent1.step >= self.agent1.total_step:  
+            if self.agent1.step >= self.agent1.total_step:
                 self.stop_inference_server()
-                return 
+                return
 
-    def log_evaluation(self, report):
+    def log_evaluation(self, report: dict):
+        """Record evaluation scores and league promotion metrics.
+
+        Args:
+            report: Completed evaluation report with its name and checkpoint step.
+        Side effects:
+            Writes named metrics and preserves existing benchmark score tags.
+        """
         step = report["step"]
+        name = report["name"]
+        benchmark_id = report["benchmark_id"]
+        prefix = f"evaluation/{name}"
 
-        prefix = f"evaluation/{report['benchmark_id']}"
-
+        # Preserve existing score history alongside readable evaluation names.
         if report["score"] is not None:
             log.sw_scalar(f"{prefix}/score", report["score"], step)
+            log.sw_scalar(f"evaluation/{benchmark_id}/score", report["score"], step)
 
-        # log.sw_scalar(f"{prefix}/valid", int(report["valid"]), step)
+        # Report incomplete games separately from the evaluation score.
+        log.sw_scalar(f"{prefix}/valid", int(report["valid"]), step)
 
-        # for name in ("games", "completed", "truncated", "errors"):
-        #     log.sw_scalar(f"{prefix}/{name}", report[name], step)
+        for key in ("games", "completed", "truncated", "errors"):
+            log.sw_scalar(f"{prefix}/{key}", report[key], step)
+
+        # Only league evaluations contain promotion results.
         league = report.get("league")
         if league is not None:
-            for name in ("challenge_score", "benchmark_score", "reference_score", "valid", "promoted"):
-                if league.get(name) is not None:
-                    log.sw_scalar(f"league/{name}", float(league[name]), step)
+            for key in ("challenge_score", "benchmark_score", "reference_score", "valid", "promoted"):
+                if league.get(key) is not None:
+                    log.sw_scalar(f"league/{key}", float(league[key]), step)
 
         if log.SW is not None:
             log.SW.flush()
 
     def start_worker(self):
-        self.evaluator = None
-        self.last_evaluation_step = self.agent1.step
+        """Start training workers and prepare the evaluation schedule.
 
+        Side effects:
+            Saves the initial league policy and starts training processes.
+        """
+        self.evaluation_scheduler = EvaluationScheduler(
+            self.env_config, self.evaluation_device, self.agent1.step
+        )
+
+        # Save the initial policy before starting league sampling.
         if self.env_config.get("league"):
             import torch
             from pathlib import Path
 
             folder = Path(self.agent1.logdir) / "league"
             folder.mkdir(parents=True, exist_ok=True)
+
             weights = {name: model.state_dict() for name, model in self.agent1.models_test.items()}
             torch.save({"step": self.agent1.step, "models": weights}, folder / "initial_policy.pt")
             self.info_communication.update_model(self.agent1.step, self.agent1.step)
 
         super().start_worker()
 
-        path = self.env_config.get("evaluation_config")
-        if path is None:
-            return
-
-        config = read_yaml(f"{ORGPATH}/{path}")
-        config.setdefault("runtime", {})["inference_services"] = {
-            "evaluation": {"device": self.evaluation_device}
-        }
-
-        if self.env_config.get("league"):
-            config["league"] = self.env_config["league"]
-
-        self.evaluator = get_class_by_name(config["env"])(
-            config, agent_config=self.env_config["agent_config"]
-        )
-        self.evaluator.start_worker()
-
     def shutdown(self):
-        try:
-            evaluator = getattr(self, "evaluator", None)
+        """Stop evaluation and training processes.
 
-            if evaluator is not None:
-                evaluator.shutdown()
+        Side effects:
+            Releases evaluation resources before shutting down training workers.
+        """
+        try:
+            scheduler = getattr(self, "evaluation_scheduler", None)
+            if scheduler is not None:
+                scheduler.shutdown()
         finally:
             super().shutdown()
 
