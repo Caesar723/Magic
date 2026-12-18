@@ -1,4 +1,4 @@
-
+from concurrent.futures import ThreadPoolExecutor
 import os, random, yaml, tqdm,time, sys
 import traceback
 import numpy as np 
@@ -305,19 +305,57 @@ class BaseTrainer:
         return False
 
 
+    def _training_batches(self):
+        """Prepare at most one batch ahead while the GPU trains the current batch.
+
+        Returns:
+            An iterator over batches in the loader's original order.
+        Side effects:
+            A temporary thread advances the CPU loader and propagates worker failures.
+        """
+        options = self.config.get("acceleration", {})
+        if not options.get("prefetch") or self.dataloader.num_workers:
+            yield from self.dataloader
+            return
+
+        # A single reader keeps the sample cache local and avoids tensor IPC.
+        batches = iter(self.dataloader)
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            pending = None
+            for index in range(len(self.dataloader)):
+                batch = pending.result() if pending is not None else next(batches)
+                pending = None
+                # Evaluation saves and reseeds global RNGs, so never augment across it.
+                checking = self.step % self.config["eval_step"] == 0 or self.step % self.config["synthesis_step"] == 0
+                if not checking and self.step < self.total_step and index + 1 < len(self.dataloader):
+                    pending = worker.submit(next, batches)
+                yield batch
+
     def run(self):
-        
+        """Optimize the collected buffer for the configured number of epochs.
+
+        Side effects:
+            Transfers batches, updates weights and schedules, and records checkpoints.
+        """
         models = self.models
-        [ models[k].train() for k in models ] 
+        for model in models.values():
+            model.train()
 
-        print( f"Rank {self.rank}, start training" ) 
+        print(f"Rank {self.rank}, start training")
 
-        
+        # Stage 1 can pack small CPU tensors by dtype and copy them asynchronously.
+        input_buffer = None
+        if self.device.type == "cuda" and self.config.get("acceleration", {}).get("pin_memory"):
+            from game.rlearning.utils.cuda_input_buffer import CudaInputBuffer
+            input_buffer = CudaInputBuffer(max_entries=2)
+
         train_mode=self.config.get("train_mode",0)
         for _ in range(self.config["n_epoch"]):
-            for batch in self.dataloader:
-
-                batch = batch_to_cuda(batch, getattr(self, "device_index", self.rank))
+            for batch in self._training_batches():
+                if input_buffer is not None:
+                    batch = input_buffer.run(batch, self.device)
+                else:
+                    batch = batch_to_cuda(batch, getattr(self, "device_index", self.rank))
                 
                 [self.models[k].requires_grad_(True if train_mode==0 or train_mode==2 else False) for k in self.g_keys]#把g的参数设置为可训练
                 [self.models[k].requires_grad_(False) for k in self.i_keys]#把d的参数设置为不可训练

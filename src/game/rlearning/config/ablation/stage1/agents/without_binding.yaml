@@ -18,6 +18,14 @@ max_store: 1024
 binding_augmentation_probability: 0.0
 card_attribute_augmentation_probability: 0.4
 
+acceleration:
+  cache_samples: true
+  prefetch: false  # Optional CPU lookahead, slower with a warm cache on the 4090 D.
+  pin_memory: true
+  bf16: true
+  compile_decoder: true
+  cuda_graph: true
+
 dataloader:
   batch_size: 32
   num_workers: 0

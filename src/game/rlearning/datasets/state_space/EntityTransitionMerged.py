@@ -112,23 +112,63 @@ def merge_outside_birth_cards(source, target):
 class EntityTransitionMergedDataset(EntityTransitionDataset):
     """Dataset variant used only by the merged comparison experiment."""
 
-    def get_sample(self, data):
+    def __init__(self, config: dict):
+        """Keep fixed inputs local to this training buffer or fixed test set.
+
+        Args:
+            config: Dataset and augmentation settings.
+        """
+        super().__init__(config)
+        self.cache_samples = config.get("acceleration", {}).get("cache_samples", False)
+        self.prepared: dict[int, tuple[dict, dict]] = {}
+
+    def clear_data(self):
+        """Release both raw and prepared samples at the update boundary.
+
+        Side effects:
+            Drops cached arrays and resets the collection progress bar.
+        """
+        self.prepared.clear()
+        super().clear_data()
+
+    def _prepare_sample(self, data: dict) -> dict:
+        """Build deterministic features once, before random text augmentation.
+
+        Args:
+            data: Raw transition from a simulation worker or fixed test file.
+        Returns:
+            Aligned states and action features shared across epochs.
+        """
         source = data["state"]
         target, _ = merge_outside_birth_cards(source, data["next_state"])
-        result = {"state": get_state(source), "next_state": get_state(target)}
-
         action = int(data["action"])
-        result["action"] = np.eye(
-            self.config.get("action_space", 362), dtype=np.float32
-        )[action]
-        result["action_index"] = np.asarray(action, dtype=np.int64)
-        result["card_action_index"] = np.asarray(
-            card_action_index(action), dtype=np.int64
-        )
+        one_hot = np.zeros(self.config.get("action_space", 362), dtype=np.float32)
+        one_hot[action] = 1
+        return {
+            "state": get_state(source), "next_state": get_state(target),
+            "action": one_hot, "action_index": np.asarray(action, dtype=np.int64),
+            "card_action_index": np.asarray(card_action_index(action), dtype=np.int64),
+        }
 
-        card_used = dict(source["card_used"])
-        card_used["description"] = self.augment_description(
-            card_used["description"]
-        )
-        result["card_used"] = card_used
-        return result
+    def get_sample(self, data: dict) -> dict:
+        """Reuse fixed fields while drawing a fresh description for every visit.
+
+        Args:
+            data: Raw transition held by this dataset.
+        Returns:
+            Training sample with independent card metadata.
+        Side effects:
+            Caches immutable features when enabled and draws text augmentation.
+        """
+        # Keep the source reference so Python cannot recycle its identity.
+        key = id(data)
+        if self.cache_samples and key in self.prepared:
+            _, fixed = self.prepared[key]
+        else:
+            fixed = self._prepare_sample(data)
+            if self.cache_samples:
+                self.prepared[key] = (data, fixed)
+
+        card_used = dict(data["state"]["card_used"])
+        card_used["description"] = self.augment_description(card_used["description"])
+        return dict(fixed, card_used=card_used)

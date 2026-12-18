@@ -1,6 +1,8 @@
+from copy import copy
 import torch
 import torch.nn.functional as F
 
+from game.rlearning.utils import log
 from game.rlearning.module.state_space.EntityTransitionPlanBirthZeroMessage import EntityTransitionPlanBirthZeroMessageCVAETrainer
 from game.rlearning.net.state_space.EntityTransition import squeeze_entity_time_dim
 from game.rlearning.net.state_space.LatentEntitySelector import build_existing_change_targets, strict_topk_mask
@@ -74,6 +76,104 @@ def apply_existing_transition_mask(prediction, source, selected_mask):
     
 class EntityTransitionSupportPlanBirthZeroMessageCVAETrainer(EntityTransitionPlanBirthZeroMessageCVAETrainer):
     
+    def _init_extra(self):
+        """Configure single-GPU training without replacing checkpoint modules.
+
+        Side effects:
+            Initializes per-trainer acceleration state and optional decoder compilation.
+        """
+        super()._init_extra()
+        options = self.config.get("acceleration", {})
+        cuda = self.device.type == "cuda" and self.n_gpus == 1
+        self.use_bf16 = cuda and options.get("bf16", False) and torch.cuda.is_bf16_supported()
+        self.capture_plan = cuda and options.get("cuda_graph", False)
+        self.plan_graph = None
+        self.plan_signature = None
+        self.compiled_decoder = None
+        if cuda and options.get("compile_decoder", False):
+            # Compile the dense decoder only. Assignment and logging remain eager.
+            try:
+                self.compiled_decoder = torch.compile(self.models["TokenTransitionStateDecoder"], dynamic=False)
+            except (ImportError, RuntimeError) as error:
+                log.warn(f"Decoder compiler unavailable, using eager training: {error}")
+
+    def _training_plan(self, planner: torch.nn.Module, inputs: tuple) -> torch.Tensor:
+        """Replay a differentiable planner graph only for matching tensor layouts.
+
+        Args:
+            planner: Original planner with live trainable parameters.
+            inputs: Card, action, state, token and padding tensors.
+        Returns:
+            Plan tokens connected to the encoder and planner gradients.
+        Side effects:
+            Captures one graph or falls back when setup is unsupported.
+        Raises:
+            RuntimeError: CUDA capture invalidated the stream and cannot safely retry.
+        """
+        if not self.capture_plan or not torch.is_grad_enabled():
+            return planner(*inputs)
+        signature = tuple((x.shape, x.stride(), x.dtype, x.device, x.requires_grad) for x in inputs)
+        if self.plan_graph is None:
+            # Use private static inputs and a shallow module copy to leave evaluation untouched.
+            samples = tuple(x.detach().clone().requires_grad_(x.requires_grad) for x in inputs)
+            try:
+                with torch.random.fork_rng(devices=[self.device.index]):
+                    self.plan_graph = torch.cuda.make_graphed_callables(
+                        copy(planner), samples, allow_unused_input=True
+                    )
+                self.plan_signature = signature
+            except RuntimeError as error:
+                # A failed CUDA stream capture can also invalidate the RNG state.
+                if "CUDA error" in str(error) or isinstance(error, torch.cuda.OutOfMemoryError):
+                    raise
+                self.capture_plan = False
+                log.warn(f"Planner capture failed, using eager training: {error}")
+                return planner(*inputs)
+        if signature != self.plan_signature:
+            return planner(*inputs)
+        return self.plan_graph(*inputs)
+
+    def _training_decode(self, **inputs) -> dict:
+        """Use the compiled decoder for full batches and eager mode for small branches.
+
+        Args:
+            **inputs: Decoder tensors and zone spans supplied by the training path.
+        Returns:
+            Existing entity and birth predictions.
+        Side effects:
+            Disables compilation on a compiler failure.
+        """
+        full_batch = inputs["state_tokens"].size(0) == self.config["dataloader"]["batch_size"]
+        if self.compiled_decoder is not None and full_batch:
+            try:
+                return self.compiled_decoder(**inputs)
+            except torch._dynamo.exc.TorchDynamoException as error:
+                self.compiled_decoder = None
+                log.warn(f"Decoder compilation failed, using eager training: {error}")
+        return self.models["TokenTransitionStateDecoder"](**inputs)
+
+    def _forward(self, batch, models, isTrain, step, epoch):
+        """Apply training accelerators without changing the inference model dictionary.
+
+        Args:
+            batch: One batch of aligned transitions.
+            models: Active model modules.
+            isTrain: Whether gradients are being trained.
+            step: Optimizer step.
+            epoch: Current data pass.
+        Returns:
+            Loss tensors and diagnostics for the active ablation.
+        Side effects:
+            Populates the batch with predictions and may initialize CUDA graphs.
+        """
+        if not isTrain or models is not self.models:
+            return super()._forward(batch, models, isTrain, step, epoch)
+        if self.compiled_decoder is not None:
+            models = dict(models, TokenTransitionStateDecoder=self._training_decode)
+        # Graph capture must not reuse cached casts from a previous parameter update.
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=self.use_bf16, cache_enabled=False):
+            return super()._forward(batch, models, isTrain, step, epoch)
+
     def encode(self, batch, models, isTrain, step, epoch):
         """Encode a transition and select which existing entities can change.
 
@@ -113,7 +213,9 @@ class EntityTransitionSupportPlanBirthZeroMessageCVAETrainer(EntityTransitionPla
             h_card_attr = torch.zeros_like(h_card_attr)
 
         h_card = models["CardFusion"](h_text, h_card_attr)
-        transition_plan = models["TransitionPlanner"](h_card, h_action, h_s, tokens_s, pad_s)
+        planner = models["TransitionPlanner"]
+        inputs = (h_card, h_action, h_s, tokens_s, pad_s)
+        transition_plan = self._training_plan(planner, inputs) if isTrain else planner(*inputs)
         entity_tokens, entity_padding_masks = extract_entity_tokens(tokens_s, pad_s, spans_s)
 
         # Build supervision from aligned entities, never from predicted changes.
@@ -129,6 +231,10 @@ class EntityTransitionSupportPlanBirthZeroMessageCVAETrainer(EntityTransitionPla
             mean_q, std_q = models["TransitionSupportPosteriorEncoder"](
                 h_card, h_action, h_s, entity_tokens, changed_mask, entity_padding_masks, birth_count
             )
+            # Keep the latent sampling and KL ratio in full precision under BF16.
+            if isTrain and self.use_bf16:
+                mean_p, std_p = mean_p.float(), std_p.float()
+                mean_q, std_q = mean_q.float(), std_q.float()
             mean, std = (mean_q, std_q) if isTrain else (mean_p, std_p)
             z = mean + std * torch.randn_like(mean)
         else:
@@ -190,6 +296,20 @@ class EntityTransitionSupportPlanBirthZeroMessageCVAETrainer(EntityTransitionPla
         return batch
 
     def reconstruction_loss(self, batch):
+        """Combine reconstruction, selection and count losses in full precision.
+
+        Args:
+            batch: Decoded predictions and aligned training targets.
+        Returns:
+            Weighted loss and diagnostic values.
+        Side effects:
+            Promotes BF16 global logits used by the parent loss accumulator.
+        """
+        # The base loss takes its accumulator dtype from these global logits.
+        for key in ("pred_next", "zero_message_pred"):
+            prediction = batch.get(key)
+            if prediction is not None and prediction["global_state"].dtype == torch.bfloat16:
+                prediction["global_state"] = prediction["global_state"].float()
         result = super().reconstruction_loss(batch)
 
         selection_logits = batch["selection_logits"]

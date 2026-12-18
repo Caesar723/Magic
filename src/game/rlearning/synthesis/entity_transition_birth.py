@@ -42,94 +42,72 @@ def _value_classes(values, num_classes, value_scale):
     ).round().long().clamp(0, num_classes - 1)
 
 
-def _bce_cost(logits, target):
-    """Pairwise BCE cost for query logits [Q, D] and targets [T, D]."""
-    query_count, target_count = logits.shape[0], target.shape[0]
-    return F.binary_cross_entropy_with_logits(
-        logits[:, None, :].expand(query_count, target_count, -1),
-        target[None, :, :].expand(query_count, target_count, -1),
-        reduction="none",
-    ).mean(dim=-1)
+@torch.no_grad()
+def _batch_birth_cost(prediction: dict, targets: dict) -> torch.Tensor:
+    """Compute the original query costs for all padded targets in parallel.
 
+    Args:
+        prediction: Birth logits grouped by batch and query.
+        targets: Gathered candidate fields in original entity order.
+    Returns:
+        FP32 assignment costs shaped [batch, target, query].
+    """
+    def classification(logits, labels):
+        """Compare every query to each target class.
 
-def _classification_cost(logits, target_classes):
-    """Pairwise negative log likelihood for [Q, C] logits and [T] labels."""
-    return -F.log_softmax(logits, dim=-1)[:, target_classes]
+        Args:
+            logits: Class logits per query.
+            labels: Class index per target.
+        Returns:
+            Pairwise negative log probabilities in query-major order.
+        """
+        indices = labels.long().unsqueeze(1).expand(-1, logits.size(1), -1)
+        return -F.log_softmax(logits.float(), dim=-1).gather(2, indices)
+
+    def binary(field):
+        """Compare binary or multi-label fields across all query-target pairs.
+
+        Args:
+            field: Shared prediction and target key.
+        Returns:
+            Elementwise pair costs, retaining any attribute axis.
+        """
+        logits, labels = torch.broadcast_tensors(prediction[field].float().unsqueeze(2), targets[field].float().unsqueeze(1))
+        return F.binary_cross_entropy_with_logits(logits, labels, reduction="none")
+
+    # Preserve the weighting and accumulation order of the single-sample matcher.
+    cost = 2.0 * classification(prediction["destination_zone"], targets["zone_indices"])
+    cost += F.softplus(-prediction["presence"].float()).unsqueeze(2)
+    cost += classification(prediction["card_types"], targets["card_types"])
+    classes = prediction["card_atks"].size(-1)
+    mana = _value_classes(targets["card_costs"], classes, 1.0)
+    mana_cost = torch.zeros_like(cost)
+    for i in range(mana.size(-1)):
+        mana_cost += classification(prediction["card_costs"][:, :, i], mana[:, :, i])
+    cost += 0.25 * mana_cost / mana.size(-1)
+    for field in ("card_atks", "card_hps"):
+        labels = _value_classes(targets[field], classes, classes - 1)
+        cost += 0.5 * classification(prediction[field], labels)
+    cost += binary("card_special_types").mean(dim=-1)
+    cost += binary("card_has_state")
+    cost += binary("card_tapped") * targets["card_tapped_valid"].unsqueeze(1)
+    return cost.transpose(1, 2)
 
 
 def birth_matching_cost(prediction, target_entities, batch_index, target_indices):
-    """Build a detached assignment cost for one sample's birth queries."""
-    num_stats = prediction["card_atks"].shape[-1]
-    target_indices = target_indices.long()
-    destination = target_entities["zone_indices"][batch_index, target_indices]
-    card_types = target_entities["card_types"][batch_index, target_indices].long()
-    attacks = _value_classes(
-        target_entities["card_atks"][batch_index, target_indices],
-        num_stats,
-        num_stats - 1,
-    )
-    healths = _value_classes(
-        target_entities["card_hps"][batch_index, target_indices],
-        num_stats,
-        num_stats - 1,
-    )
+    """Return pairwise costs for one sample using the batched cost definition.
 
-    # Strongly prefer a slot whose categorical entity description agrees with
-    # the target.  The assignment itself is detached; gradients come from the
-    # losses after target-to-query matching, as in DETR-style set prediction.
-    cost = 2.0 * _classification_cost(
-        prediction["destination_zone"][batch_index],
-        destination,
-    )
-    presence_cost = F.softplus(-prediction["presence"][batch_index])
-    cost = cost + presence_cost[:, None].expand_as(cost)
-    cost = cost + _classification_cost(
-        prediction["card_types"][batch_index],
-        card_types,
-    )
-    target_costs = target_entities["card_costs"][batch_index, target_indices]
-    card_cost_cost = cost.new_zeros(cost.shape)
-    for cost_index in range(target_costs.shape[-1]):
-        cost_class = _value_classes(
-            target_costs[:, cost_index],
-            num_stats,
-            1.0,
-        )
-        card_cost_cost = card_cost_cost + _classification_cost(
-            prediction["card_costs"][batch_index, :, cost_index],
-            cost_class,
-        )
-    cost = cost + 0.25 * card_cost_cost / target_costs.shape[-1]
-    cost = cost + 0.5 * _classification_cost(
-        prediction["card_atks"][batch_index],
-        attacks,
-    )
-    cost = cost + 0.5 * _classification_cost(
-        prediction["card_hps"][batch_index],
-        healths,
-    )
-    cost = cost + _bce_cost(
-        prediction["card_special_types"][batch_index],
-        target_entities["card_special_types"][batch_index, target_indices],
-    )
-
-    has_state_target = target_entities["card_has_state"][batch_index, target_indices]
-    has_state_logits = prediction["card_has_state"][batch_index][:, None]
-    cost = cost + F.binary_cross_entropy_with_logits(
-        has_state_logits.expand_as(cost),
-        has_state_target[None, :].expand_as(cost),
-        reduction="none",
-    )
-
-    tapped_valid = target_entities["card_tapped_valid"][batch_index, target_indices]
-    tapped_target = target_entities["card_tapped"][batch_index, target_indices]
-    tapped_logits = prediction["card_tapped"][batch_index][:, None]
-    tapped_cost = F.binary_cross_entropy_with_logits(
-        tapped_logits.expand_as(cost),
-        tapped_target[None, :].expand_as(cost),
-        reduction="none",
-    )
-    return (cost + tapped_cost * tapped_valid[None, :]).detach()
+    Args:
+        prediction: Birth query tensors.
+        target_entities: Flattened target fields.
+        batch_index: Sample to inspect.
+        target_indices: Candidate entity indices in matching order.
+    Returns:
+        Detached matrix with one row per query and one column per target.
+    """
+    queries = {key: value[batch_index:batch_index + 1] for key, value in prediction.items()}
+    candidates = {key: value[batch_index, target_indices.long()].unsqueeze(0) for key, value in target_entities.items()}
+    return _batch_birth_cost(queries, candidates)[0].T
 
 
 def _hungarian_minimum_assignment(cost: torch.Tensor) -> list[int]:
@@ -191,89 +169,61 @@ def _hungarian_minimum_assignment(cost: torch.Tensor) -> list[int]:
     return assignment
 
 
-def align_birth_slots(prediction, source, target, alignment=None):
-    """Match unmatched target entities to unordered predicted birth slots.
+def align_birth_slots(prediction: dict, source: dict, target: dict, alignment=None) -> dict:
+    """Match new entities to birth queries with a single batched cost transfer.
 
-    If a sample has more new entities than configured slots, only the first
-    ``num_birth_slots`` in stable flattened-zone order are supervised and the
-    remaining count is returned as ``overflow_count`` for monitoring.
+    Args:
+        prediction: Birth query outputs.
+        source: State before the action.
+        target: State after the action.
+        alignment: Optional existing source-to-target alignment.
+    Returns:
+        Slot targets, valid matches and counts including overflow.
+    Raises:
+        FloatingPointError: A real candidate has non-finite assignment costs.
     """
     if alignment is None:
-        target_entities, unmatched = unmatched_target_entities(source, target)
+        entities, unmatched = unmatched_target_entities(source, target)
     else:
-        _, _, target_entities, unmatched = alignment
-    presence = prediction["presence"]
-    batch_size, num_slots = presence.shape
-    device = presence.device
-    selected_indices = torch.zeros(
-        batch_size,
-        num_slots,
-        dtype=torch.long,
-        device=device,
-    )
-    slot_matched = torch.zeros(
-        batch_size,
-        num_slots,
-        dtype=torch.bool,
-        device=device,
-    )
-    target_counts = torch.zeros(batch_size, dtype=torch.long, device=device)
-    overflow_counts = torch.zeros_like(target_counts)
-    candidate_indices = []
-    padded_costs = []
+        _, _, entities, unmatched = alignment
+    batch_size, slots = prediction["presence"].shape
+    counts = unmatched.sum(dim=1)
+    device = counts.device
 
-    for batch_index in range(batch_size):
-        target_indices = torch.nonzero(
-            unmatched[batch_index],
-            as_tuple=False,
-        ).flatten()
-        target_counts[batch_index] = target_indices.numel()
-        if target_indices.numel() == 0:
-            candidate_indices.append(target_indices)
-            padded_costs.append(
-                presence.new_zeros(num_slots, num_slots)
-            )
-            continue
-        if target_indices.numel() > num_slots:
-            overflow_counts[batch_index] = target_indices.numel() - num_slots
-            target_indices = target_indices[:num_slots]
-        candidate_indices.append(target_indices)
-        # Hungarian rows are targets and columns are the learned birth queries.
-        # Pad before the device transfer so an entire batch synchronizes only
-        # once instead of once per sample.
-        cost = birth_matching_cost(
-            prediction,
-            target_entities,
-            batch_index,
-            target_indices,
-        ).transpose(0, 1)
-        padded_cost = presence.new_zeros(num_slots, num_slots)
-        padded_cost[: target_indices.numel()] = cost
-        padded_costs.append(padded_cost)
+    # Stable ordering keeps the same first targets when births exceed capacity.
+    indices = unmatched.int().argsort(dim=1, descending=True, stable=True)[:, :slots]
+    selected = torch.full((batch_size, slots), -1, dtype=torch.long)
+    if indices.size(1):
+        # Padding may contain sentinel class IDs that are invalid for gather.
+        valid = unmatched.gather(1, indices)
+        candidates = {key: _gather_slots(values, indices) for key, values in entities.items()}
+        for field in ("zone_indices", "card_types"):
+            candidates[field].masked_fill_(~valid, 0)
+        costs = _batch_birth_cost(prediction, candidates)
+        # Pack counts beside the flattened matrices to synchronize only once.
+        packed = torch.cat((counts[:, None].float(), costs.flatten(1)), dim=1).cpu()
+        for row, count in enumerate(packed[:, 0].tolist()):
+            size = min(int(count), slots)
+            if not size:
+                continue
+            matrix = packed[row, 1:].view(-1, slots)[:size]
+            if not torch.isfinite(matrix).all():
+                raise FloatingPointError("Non-finite birth matching cost")
+            assignment = _hungarian_minimum_assignment(matrix)
+            selected[row, assignment] = torch.arange(size)
 
-    all_costs = torch.stack(padded_costs).detach().float().cpu()
-    for batch_index, target_indices in enumerate(candidate_indices):
-        if target_indices.numel() == 0:
-            continue
-        assignment = _hungarian_minimum_assignment(
-            all_costs[batch_index, : target_indices.numel()]
-        )
-        assigned_slots = torch.as_tensor(
-            assignment,
-            dtype=torch.long,
-            device=device,
-        )
-        selected_indices[batch_index, assigned_slots] = target_indices
-        slot_matched[batch_index, assigned_slots] = True
-
-    aligned = {
-        field_name: _gather_slots(values, selected_indices)
-        for field_name, values in target_entities.items()
-    }
+    # Return one tensor of assignments, keeping entity values on the device.
+    selected = selected.to(device)
+    matched = selected >= 0
+    if indices.size(1):
+        selected = indices.gather(1, selected.clamp_min(0)).masked_fill(~matched, 0)
+        aligned = {key: _gather_slots(values, selected) for key, values in entities.items()}
+    else:
+        aligned = {key: values.new_zeros(batch_size, slots, *values.shape[2:]) for key, values in entities.items()}
     aligned["destination_zone"] = aligned.pop("zone_indices")
-    aligned["matched"] = slot_matched
-    aligned["target_count"] = target_counts
-    aligned["overflow_count"] = overflow_counts
+    aligned["matched"] = matched
+    aligned["target_count"] = counts
+    aligned["overflow_count"] = (counts - slots).clamp_min(0)
     return aligned
 
 
