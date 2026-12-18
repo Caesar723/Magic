@@ -249,6 +249,16 @@ class CasterTrajectoryCodec:
     """Prepare complete PPO trajectories without importing PyTorch in workers."""
 
     def __init__(self, config):
+        """Configure trajectory packing for the learner and rollout workers.
+
+        Args:
+            config: Agent dimensions and optional segment length in decisions.
+        Raises:
+            ValueError: The segment length is negative or not an integer.
+        """
+        self.segment_length = config.get("rollout_packing", {}).get("segment_length", 0)
+        if type(self.segment_length) is not int or self.segment_length < 0:
+            raise ValueError("segment_length must be a non-negative integer")
         self.planner_dim = config["planner_dim"]
         self.q_dim = config["q_dim"]
         self.compression_level = config.get("rollout_packing", {}).get("compression_level", 1)
@@ -258,6 +268,16 @@ class CasterTrajectoryCodec:
         return np.asarray(value).item()
 
     def prepare(self, trajectory):
+        """Pack one episode without splitting rewards or policy versions.
+
+        Args:
+            trajectory: Ordered decisions from one player.
+        Returns:
+            A packet with temporal columns and initial recurrent states.
+        Raises:
+            ValueError: The decisions do not form one complete episode.
+        """
+        # Check episode boundaries before compacting the decision records.
         done = [bool(self.scalar(item["done"])) for item in trajectory]
 
         if not done or not done[-1] or any(done[:-1]):
@@ -274,9 +294,17 @@ class CasterTrajectoryCodec:
         sequence["candidates"] = stack_candidates([frame["candidates"] for frame in frames])
 
         def values(name, dtype):
+            """Collect a scalar transition field.
+
+            Args:
+                name: Transition key.
+                dtype: Storage type.
+            Returns:
+                An array in decision order.
+            """
             return np.asarray([self.scalar(item[name]) for item in trajectory], dtype=dtype)
 
-        return {
+        packet = {
             "sequence": sequence,
             "actor_state_in": records[0]["actor_state_in"],
             "critic_state_in": records[0]["critic_state_in"],
@@ -291,6 +319,14 @@ class CasterTrajectoryCodec:
             "next_values": np.asarray([0.0 if flag else self.scalar(item["next_state"]["decision_record"]["value"]) for flag, item in zip(done, trajectory)], dtype=np.float64),
             "terminal_results": np.asarray([self.scalar(item["next_state"]["terminal_result"]) if flag else 0.0 for flag, item in zip(done, trajectory)], dtype=np.float64)
         }
+
+        # Keep only the additional recurrent inputs needed by truncated BPTT.
+        if self.segment_length:
+            packet["segment_states"] = {
+                start: (records[start]["actor_state_in"], records[start]["critic_state_in"])
+                for start in range(self.segment_length, len(records), self.segment_length)
+            }
+        return packet
 
     def encode(self, trajectory):
         payload = pickle.dumps(self.prepare(trajectory), protocol=4)

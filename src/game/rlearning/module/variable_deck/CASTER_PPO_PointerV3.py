@@ -40,7 +40,20 @@ class CASTER_PPO_Pointer(BaseTrainer):
             ("board_zones","oppo_land")
         )
     def _init_extra(self):
+        """Select the feature sources for this policy.
+
+        Side effects:
+            Loads frozen sessions only for policies using Stage 1.
+        """
         super()._init_extra()
+        settings = self.config.get("ablation", {})
+        self.use_pretrained = settings.get("use_pretrained", True)
+        self.use_planner = settings.get("use_planner", True)
+        self.use_prior = settings.get("use_prior", True)
+        if not self.use_pretrained:
+            self.extra = {"device": self.device}
+            return
+
         device = self.device
         root=Path(ORGPATH).resolve().parent
         pretrained=PretrainedLoader.get(self.config["extra"]["pretrained"],device,root)
@@ -154,7 +167,57 @@ class CASTER_PPO_Pointer(BaseTrainer):
             descriptions.extend(candidates["descriptions"][batch_index][time_index])
         return descriptions
 
+    def _encode_cards(self, inputs: dict, models: dict, use_graph: bool) -> torch.Tensor:
+        """Encode occupied cards for either packed inference or PPO.
+
+        Args:
+            inputs: Text and structured features of occupied cards.
+            models: Networks for the active policy.
+            use_graph: Allow graph replay for frozen features.
+        Returns:
+            One embedding per occupied card.
+        """
+        if self.use_pretrained:
+            specs = {"card_embeddings": ((len(inputs["card_types"]), self.embed_dim), torch.float32)}
+            output = self.extra["card_embedding"].run(inputs, specs, use_cuda_graph=use_graph)
+            return output["card_embeddings"]
+
+        # Learn card attributes from PPO while retaining the shared Jina text space.
+        attributes = models["CardEncoder"](
+            inputs["card_types"], inputs["card_special_types"], inputs["card_mana_costs"],
+            inputs["card_attacks"], inputs["card_defends"], inputs["card_has_state"], inputs["card_color_identity"]
+        )
+        return attributes + inputs["text_embeddings"]
+
+    def _action_features(self, features: dict) -> tuple:
+        """Apply the same feature selection to candidates and recorded history.
+
+        Args:
+            features: Action tokens and prior statistics.
+        Returns:
+            Selected tokens, prior mean and prior standard deviation.
+        """
+        planner, mean, std = features["planner"], features["mean_p"], features["std_p"]
+        # Without Stage 1 these slots carry raw action features instead.
+        if self.use_pretrained and not self.use_planner:
+            planner = torch.zeros_like(planner)
+        if not self.use_pretrained or not self.use_prior:
+            mean, std = torch.zeros_like(mean), torch.zeros_like(std)
+        return planner, mean, std
+
     def _build_entity_features(self,batch,models,flat_time_mask,valid_indices,batch_size,time_steps):
+        """Encode cards and append dynamic board attributes.
+
+        Args:
+            batch: Collated policy inputs.
+            models: Networks for the active policy.
+            flat_time_mask: Valid decisions in flattened batch order.
+            valid_indices: Positions used to restore padded sequences.
+            batch_size: Number of sequences.
+            time_steps: Padded sequence length.
+        Returns:
+            Entity features and their occupancy mask.
+        """
         if "_packed_entities" in batch:
             return self._build_packed_entity_features(batch,models,valid_indices,batch_size,time_steps)
 
@@ -186,8 +249,8 @@ class CASTER_PPO_Pointer(BaseTrainer):
                 value=self._select_zone_field(state,self.rl_zone_paths,field,flat_time_mask)
                 feature_inputs[name]=value.flatten(0,1).index_select(0,slots).to(dtype=dtype)
 
-            output_specs={"card_embeddings":((slots.numel(),self.embed_dim),torch.float32)}
-            encoded=self.extra["card_embedding"].run(feature_inputs,output_specs,use_cuda_graph=batch.get("_feature_graph",False))["card_embeddings"]
+            # Encode only occupied slots before restoring board order.
+            encoded = self._encode_cards(feature_inputs, models, batch.get("_feature_graph", False))
             card_embeddings.index_copy_(0,slots,encoded)
 
         card_embeddings=card_embeddings.view(num_states,num_entities,self.embed_dim)
@@ -219,6 +282,18 @@ class CASTER_PPO_Pointer(BaseTrainer):
         return layout
 
     def _build_candidate_features(self,batch,models,flat_time_mask,valid_indices,batch_size,time_steps):
+        """Encode legal actions and retain the features needed for history.
+
+        Args:
+            batch: Collated policy inputs.
+            models: Networks for the active policy.
+            flat_time_mask: Valid decisions in flattened batch order.
+            valid_indices: Positions used to restore padded sequences.
+            batch_size: Number of sequences.
+            time_steps: Padded sequence length.
+        Returns:
+            Candidate vectors, masks and action history features.
+        """
         state=batch["action_embedding_state"]
         candidates=batch["candidates"]
         device=self.extra["device"]
@@ -295,7 +370,19 @@ class CASTER_PPO_Pointer(BaseTrainer):
         encode_mask=candidate_mask & candidate_has_card & (candidate_actions>=0)
         layout=batch.get("_candidate_layout")
         has_candidates=layout["count"]>0 if layout is not None else encode_mask.any().item()
-        if has_candidates:
+        if not self.use_pretrained:
+            # Preserve target and source identity even for duplicate cards.
+            attributes = models["CardEncoder"](
+                candidate_card_types, candidate_special_types, candidate_mana_costs,
+                candidate_attacks, candidate_defends, candidate_has_state, candidate_color_identity
+            )
+            actions = models["ActionEncoder"](candidate_actions.clamp_min(0))
+            slots = models["SlotEncoder"](candidate_indices.clamp_min(0))
+            tokens = torch.stack((candidate_text_embeddings, attributes, actions, slots), dim=2)
+            planner = tokens.masked_fill(~encode_mask[..., None, None], 0.0)
+            prior = planner.new_zeros((num_states, num_candidates, self.q_dim))
+            feature_outputs = {"planner": planner, "mean_p": prior, "std_p": prior}
+        elif has_candidates:
             feature_outputs=self.extra["action_embedding"].run(
                 feature_inputs,output_specs,candidate_layout=layout,
                 use_cuda_graph=batch.get("_feature_graph",False)
@@ -306,9 +393,8 @@ class CASTER_PPO_Pointer(BaseTrainer):
                 for name,(shape,dtype) in output_specs.items()
             }
 
-        planner=feature_outputs["planner"]
-        mean_p=feature_outputs["mean_p"]
-        std_p=feature_outputs["std_p"]
+        # Special actions use their own embeddings in CandidateEncoder.
+        planner, mean_p, std_p = self._action_features(feature_outputs)
 
         special_action_ids=torch.where(candidate_indices<=1,candidate_indices,torch.full_like(candidate_indices,-1))
 
@@ -515,6 +601,19 @@ class CASTER_PPO_Pointer(BaseTrainer):
         )
 
     def predict(self,batch,models,isTrain,step,epoch):
+        """Score recorded actions or sample a decision for a rollout.
+
+        Args:
+            batch: Padded sequences or live decisions.
+            models: Active policy networks.
+            isTrain: Disable single-step inference during training.
+            step: Current optimizer step.
+            epoch: Current training epoch.
+        Returns:
+            The enriched input batch.
+        Side effects:
+            Stores predictions and recurrent outputs in the batch.
+        """
         global_scalars=batch["rl_state"]["global_scalars"]
         batch_size,time_steps=global_scalars.shape[:2]
         device=global_scalars.device
@@ -526,13 +625,15 @@ class CASTER_PPO_Pointer(BaseTrainer):
 
         stack_extra=batch["rl_state"]["stack_extra"]
 
+        # History must follow the same ablation as newly scored actions.
+        planner, mean_p, std_p = self._action_features(batch)
         policy_inputs={
             "global_scalars":global_scalars,
             "entity_features":entity_features,
             "candidate_features":candidates["features"],
-            "planner":batch["planner"],
-            "mean_p":batch["mean_p"],
-            "std_p":batch["std_p"],
+            "planner":planner,
+            "mean_p":mean_p,
+            "std_p":std_p,
             "lengths":lengths,
             "six_available":batch["six_available"],
             "special_action_ids":batch["special_action_ids"],
@@ -748,6 +849,17 @@ class CASTER_PPO_Pointer(BaseTrainer):
         return batch
 
     def _build_packed_entity_features(self,batch,models,valid_indices,batch_size,time_steps):
+        """Encode the occupied cards supplied by the inference packer.
+
+        Args:
+            batch: Collated policy inputs.
+            models: Networks for the active policy.
+            valid_indices: Positions used to restore padded sequences.
+            batch_size: Number of sequences.
+            time_steps: Padded sequence length.
+        Returns:
+            Entity features and their occupancy mask.
+        """
         packed=batch["_packed_entities"]
         card_mask=packed["mask"]
         num_states,num_entities=card_mask.shape
@@ -760,8 +872,8 @@ class CASTER_PPO_Pointer(BaseTrainer):
         if count:
             inputs=dict(packed["inputs"])
             inputs["text_embeddings"]=models["TextEncoder"](packed["descriptions"],device=self.extra["device"])
-            output_specs={"card_embeddings":((count,self.embed_dim),torch.float32)}
-            encoded=self.extra["card_embedding"].run(inputs,output_specs,use_cuda_graph=batch.get("_feature_graph",False))["card_embeddings"]
+            # Encode only occupied slots before restoring board order.
+            encoded = self._encode_cards(inputs, models, batch.get("_feature_graph", False))
             card_embeddings.index_copy_(0,packed["slots"],encoded)
 
         card_embeddings=card_embeddings.view(num_states,num_entities,self.embed_dim)
