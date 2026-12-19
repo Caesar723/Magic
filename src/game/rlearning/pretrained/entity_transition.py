@@ -1,6 +1,10 @@
 import torch
 import torch.nn as nn
 
+from game.rlearning.utils.file import read_yaml
+from game.rlearning.utils.model import init_model
+from game.rlearning.utils.paths import ProjectPaths
+
 from game.rlearning.states.state_space.specific_entity import BOARD_ZONE_NAMES,CARD_ZONE_NAMES
 
 
@@ -131,3 +135,46 @@ class EntityTransitionFeatures(nn.Module):
             return flat.view(num_states,num_candidates,*value.shape[1:])
 
         return restore(planner),restore(mean),restore(std)
+
+
+class TrainableEntityTransitionFeatures(EntityTransitionFeatures):
+    def __init__(self, config: dict):
+        """Build the Stage 1 feature architecture as one PPO model.
+
+        Args:
+            config: Stage 1 config_path and optional initialization checkpoint.
+        Side effects:
+            Reads architecture settings and optional pretrained weights.
+        Raises:
+            KeyError: An initialization checkpoint lacks a required network.
+        """
+        paths = ProjectPaths.get()
+        architecture = read_yaml(paths.checkpoint_path(config["config_path"]))
+        models = {name: init_model(architecture["model"][name]) for name in self.required_models}
+
+        # A missing checkpoint means random initialization, with identical capacity.
+        checkpoint = config.get("checkpoint")
+        if checkpoint is not None:
+            saved = torch.load(paths.checkpoint_path(checkpoint), map_location="cpu", weights_only=True)
+            weights = saved.get("state_dict", saved)
+            for name, model in models.items():
+                model.load_state_dict(weights[name], strict=True)
+        super().__init__(models, architecture)
+
+    def forward(self, operation: str, inputs: dict, candidate_layout=None) -> dict:
+        """Compute differentiable card or action features for PPO.
+
+        Args:
+            operation: card_embedding or action_embedding.
+            inputs: Tensor fields expected by the selected encoder.
+            candidate_layout: Optional padded candidate mapping for live inference.
+        Returns:
+            Encoded card vectors, or action tokens and prior statistics.
+        """
+        # Call the shared encoders directly so gradients reach every feature network.
+        if operation == "card_embedding":
+            return {"card_embeddings": self.encode_cards(**inputs)}
+        if operation == "action_embedding":
+            planner, mean, std = self.encode_actions(**inputs, candidate_layout=candidate_layout)
+            return {"planner": planner, "mean_p": mean, "std_p": std}
+        raise ValueError(f"Unknown feature operation: {operation}")

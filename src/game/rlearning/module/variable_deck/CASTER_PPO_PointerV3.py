@@ -43,14 +43,15 @@ class CASTER_PPO_Pointer(BaseTrainer):
         """Select the feature sources for this policy.
 
         Side effects:
-            Loads frozen sessions only for policies using Stage 1.
+            Loads frozen sessions only when features are outside the PPO model.
         """
         super()._init_extra()
         settings = self.config.get("ablation", {})
         self.use_pretrained = settings.get("use_pretrained", True)
         self.use_planner = settings.get("use_planner", True)
         self.use_prior = settings.get("use_prior", True)
-        if not self.use_pretrained:
+        self.trainable_features = "TransitionFeatures" in self.config["model"]
+        if not self.use_pretrained or self.trainable_features:
             self.extra = {"device": self.device}
             return
 
@@ -177,6 +178,9 @@ class CASTER_PPO_Pointer(BaseTrainer):
         Returns:
             One embedding per occupied card.
         """
+        # Registered feature networks participate in optimizers and checkpoints.
+        if self.trainable_features:
+            return models["TransitionFeatures"]("card_embedding", inputs)["card_embeddings"]
         if self.use_pretrained:
             specs = {"card_embeddings": ((len(inputs["card_types"]), self.embed_dim), torch.float32)}
             output = self.extra["card_embedding"].run(inputs, specs, use_cuda_graph=use_graph)
@@ -382,6 +386,11 @@ class CASTER_PPO_Pointer(BaseTrainer):
             planner = tokens.masked_fill(~encode_mask[..., None, None], 0.0)
             prior = planner.new_zeros((num_states, num_candidates, self.q_dim))
             feature_outputs = {"planner": planner, "mean_p": prior, "std_p": prior}
+        elif has_candidates and self.trainable_features:
+            # Keep a normal autograd path for the trainable feature architecture.
+            feature_outputs = models["TransitionFeatures"](
+                "action_embedding", feature_inputs, candidate_layout=layout
+            )
         elif has_candidates:
             feature_outputs=self.extra["action_embedding"].run(
                 feature_inputs,output_specs,candidate_layout=layout,
