@@ -137,7 +137,7 @@ reset_epoch: false
 reset_learning_rate: false
 moving_average_beta: 0
 
-total_step: 800000
+total_step: 450000
 log_step: 20
 eval_step: 2000
 synthesis_step: 2000
