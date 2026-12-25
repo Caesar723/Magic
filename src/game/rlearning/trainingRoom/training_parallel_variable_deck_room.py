@@ -1,3 +1,4 @@
+from game.rlearning.states.variable_deck.opponent_state import capture_private_state
 from game.train_agent import Agent_Train
 from game.rlearning.trainingRoom.training_parallel_room import Multi_Agent_Parallel_Room
 from game.rlearning.utils.stack_simulation import get_stack_reward
@@ -25,6 +26,16 @@ class Multi_Agent_Parallel_Variable_Deck_Room(Multi_Agent_Parallel_Room):
             self.flag_dict[f"{player_name}_bullet_time_flag"]=False
 
     async def get_agent_state_action(self,agent,use_model=True):
+        """Request an action and capture privileged inputs for training players.
+
+        Args:
+            agent: Player making the decision.
+            use_model: Whether to query the policy.
+        Returns:
+            State, mask and action, or the default pass without a model.
+        Side effects:
+            Completes any pending transition and records the new decision.
+        """
         if not use_model:
             return None,None,1
 
@@ -33,6 +44,9 @@ class Multi_Agent_Parallel_Variable_Deck_Room(Multi_Agent_Parallel_Room):
         state["mask"]=mask
 
         if agent.name in self.training_players:
+            # Capture both views before the current action changes the game.
+            if "private_state" in state:
+                capture_private_state(agent, state)
             await self.finish_pending_transition(agent,state)
 
         action=agent.choose_action(state,isTrain=True)
@@ -51,9 +65,22 @@ class Multi_Agent_Parallel_Variable_Deck_Room(Multi_Agent_Parallel_Room):
         await agent.store_data(state,action,collect_transition)
 
     async def execute_action(self,agent,action,reset_response=False,state=None):
+        """Execute a training action and defer its reward until the next decision.
+
+        Args:
+            agent: Acting player.
+            action: Policy action index.
+            reset_response: Whether the action may reopen responses.
+            state: Decision state for legacy history handlers.
+        Returns:
+            Action type, success flag and deferred reward function.
+        Side effects:
+            Advances the game and commits configured history updates on success.
+        """
         action=int(action)
         message=await self.basic_func[agent.name]["num2action"](agent,action)
-        self.basic_func[agent.opponent.name]["add_opponent_history"](agent.opponent,agent,message,state=state)
+        history = self.basic_func[agent.opponent.name]["add_opponent_history"]
+        commit_play = history(agent.opponent, agent, message, state=state)
         username,action_type,content=message.split("|",2)
 
         if reset_response and self.get_flag("bullet_time") and self.trigger_bullet_response(action_type):
@@ -65,6 +92,9 @@ class Multi_Agent_Parallel_Variable_Deck_Room(Multi_Agent_Parallel_Room):
         result=await self.message_process_dict[action_type](username,content)
         await self.check_death()
         success=result is None or result[0]
+        # Legacy handlers write immediately, newer ones may defer until success.
+        if success and callable(commit_play):
+            commit_play()
 
         async def next_state_function(next_state,terminal=False):
             current_rewards=await get_stack_reward(self, agent)

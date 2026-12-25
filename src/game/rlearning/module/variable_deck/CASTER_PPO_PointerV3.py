@@ -14,6 +14,8 @@ from game.rlearning.utils.cuda_input_buffer import CudaInputBuffer
 
 
 class CASTER_PPO_Pointer(BaseTrainer):
+    policy_modules = ("StateTransformer", "TemporalBlockActor", "TemporalBlockCritic", "Actor", "Critic")
+
     def __init__(self, config,restore_step, rank=0, n_gpus=1,name="main"):
         super().__init__(config,restore_step, rank, n_gpus,name)
 
@@ -555,11 +557,19 @@ class CASTER_PPO_Pointer(BaseTrainer):
         self._policy_graph_models=None
 
     def _run_policy_forward(self,inputs,models,single_step=False):
+        """Select eager execution or replay for the complete registered policy.
+
+        Args:
+            inputs: Public and variant-specific policy tensors.
+            models: Active networks referenced by the policy.
+            single_step: Whether the batch is eligible for inference graph replay.
+        Returns:
+            Policy states, recurrent outputs, logits and value predictions.
+        Side effects:
+            Captures graph buckets and invalidates them when registered models change.
+        """
         settings=self.config.get("extra",{}).get("cuda_graph",{})
-        names=(
-            "StateTransformer","TemporalBlockActor",
-            "TemporalBlockCritic","Actor","Critic"
-        )
+        names = self.policy_modules
         enabled=(
             settings.get("enabled",False)
             and single_step
@@ -609,6 +619,18 @@ class CASTER_PPO_Pointer(BaseTrainer):
             result["value"]
         )
 
+    def _extra_policy_inputs(self, batch, models, single_step):
+        """Allow policy variants to extend the shared inference and training inputs.
+
+        Args:
+            batch: Current observations and recurrent states.
+            models: Active network modules.
+            single_step: Whether the batch contains one live decision per player.
+        Returns:
+            Additional tensors for the same policy forward path.
+        """
+        return {}
+
     def predict(self,batch,models,isTrain,step,epoch):
         """Score recorded actions or sample a decision for a rollout.
 
@@ -656,6 +678,9 @@ class CASTER_PPO_Pointer(BaseTrainer):
             "critic_c":batch["critic_state_in"]["c"],
             "time_mask":time_mask
         }
+
+        # Extend the same captured forward instead of running a second value pass.
+        policy_inputs.update(self._extra_policy_inputs(batch, models, single_step))
 
         state_result,actor_output,actor_state_out,critic_output,critic_state_out,logits,value=self._run_policy_forward(
             policy_inputs,models,single_step=single_step

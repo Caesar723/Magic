@@ -145,6 +145,20 @@ class Multi_Agent_Parallel_Evaluation_Room(Multi_Agent_Parallel_Variable_Deck_Ro
         return state, mask, action
 
     async def execute_action(self, agent, action, reset_response=False):
+        """Apply an evaluation action without requiring privileged critic inputs.
+
+        Args:
+            agent: Acting player.
+            action: Policy action index.
+            reset_response: Whether the action may reopen responses.
+        Returns:
+            Action type, success flag and an empty reward callback.
+        Side effects:
+            Advances the game and runs configured history callbacks after success.
+        Raises:
+            MatchLimit: The evaluation action limit was reached.
+            RuntimeError: The game rejected the action.
+        """
         limit = self.env_config["evaluation"]["max_actions"]
 
         if self.action_count >= limit:
@@ -158,11 +172,8 @@ class Multi_Agent_Parallel_Evaluation_Room(Multi_Agent_Parallel_Variable_Deck_Ro
             action,
         )
 
-        self.basic_func[agent.opponent.name]["add_opponent_history"](
-            agent.opponent,
-            agent,
-            message,
-        )
+        history = self.basic_func[agent.opponent.name]["add_opponent_history"]
+        commit_play = history(agent.opponent, agent, message)
 
         username, action_type, content = message.split("|", 2)
 
@@ -185,6 +196,9 @@ class Multi_Agent_Parallel_Evaluation_Room(Multi_Agent_Parallel_Variable_Deck_Ro
                 f"Game rejected action: {message}, reason: {result}"
             )
 
+        # Run deferred history updates only after the game accepts the action.
+        if callable(commit_play):
+            commit_play()
         self.action_store_list_cache.clear()
         await asyncio.sleep(0)
 
